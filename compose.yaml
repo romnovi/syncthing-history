@@ -1,0 +1,29 @@
+# Change the volume, user and TZ, then start it with your Compose tool: compose up -d --build
+services:
+  syncthing-history:
+    image: syncthing-history:latest
+    build:
+      context: .
+      dockerfile: Containerfile
+    # Same UID:GID as Syncthing, or the version directories cannot be read.
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    environment:
+      SCAN_DIRS: /data
+      # Must be the time zone Syncthing runs in.
+      TZ: ${TZ:-UTC}
+      # Needed to open the page by name instead of by IP address.
+      # ALLOWED_HOSTS: nas.local
+    volumes:
+      - ${SYNCTHING_DATA:-./sample}:/data:ro
+    ports:
+      # There is no login, so this is reachable from this machine only.
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "/syncthing-history", "healthcheck"]
+      interval: 60s
+      timeout: 5s
+      start_period: 5s

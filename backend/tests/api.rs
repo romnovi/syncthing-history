@@ -1,0 +1,520 @@
+//! Runs the real router on version directories created for each test.
+
+#![allow(clippy::unwrap_used, clippy::panic, reason = "tests")]
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode},
+};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, UNIX_EPOCH},
+};
+mod openapi;
+
+use syncthing_history::{config::Config, http, store::Store};
+use tower::ServiceExt;
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Fixture {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("sth-test-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Fixture(dir)
+    }
+
+    fn file(&self, path: &str, content: impl AsRef<[u8]>, mtime: u64) -> &Self {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(mtime)).unwrap();
+        self
+    }
+
+    fn app(&self, extra: &[(&str, &str)]) -> Router {
+        let dir = self.0.to_str().unwrap().to_owned();
+        let config = Config::from_env(&|key| match extra.iter().find(|(k, _)| *k == key) {
+            Some((_, v)) => Some(v.replace("$DIR", &dir)),
+            None if key == "SCAN_DIRS" => Some(dir.clone()),
+            None if key == "TZ" => Some("UTC".into()),
+            None => None,
+        });
+        let store = Store::new(config.unwrap());
+        store.start_scan(true).unwrap().run();
+        http::router(store)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn get(app: &Router, uri: &str) -> (StatusCode, Value) {
+    send(app, "get", uri).await
+}
+
+/// Also checks that the answer is the one the specification promises.
+async fn send(app: &Router, method: &str, uri: &str) -> (StatusCode, Value) {
+    let request = Request::builder().method(method.to_uppercase().as_str()).uri(uri).body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response.headers().get("content-type").map(|t| t.to_str().unwrap().to_owned());
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    openapi::check(method, uri, status.as_u16(), content_type.as_deref(), &body);
+    (status, body)
+}
+
+async fn ok(app: &Router, uri: &str) -> Value {
+    let (status, body) = get(app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    body
+}
+
+fn column<'a>(rows: &'a Value, key: &str) -> Vec<&'a Value> {
+    rows.as_array().unwrap().iter().map(|r| &r[key]).collect()
+}
+
+#[tokio::test]
+async fn history_joins_versions_and_live_file() {
+    let f = Fixture::new();
+    f.file("notes/a.md", "three", 3000).file("notes/.stversions/a~19700101-010000.md", "one", 1000).file(
+        "notes/.stversions/a~19700101-020000.md",
+        "two!",
+        2000,
+    );
+    let body = ok(&f.app(&[]), "/api/history?folder=notes&path=a.md").await;
+    assert_eq!(
+        body,
+        json!({
+            "folder": "notes", "path": "a.md", "state": "live",
+            "live": {"written": 3000, "size": 5},
+            "versions": [
+                {"id": "19700101-020000", "replaced": 7200, "written": 2000, "size": 4},
+                {"id": "19700101-010000", "replaced": 3600, "written": 1000, "size": 3},
+            ],
+        })
+    );
+}
+
+#[tokio::test]
+async fn trash_can_files_have_one_version_with_unknown_write_time() {
+    let f = Fixture::new();
+    f.file("t/.stversions/sub/a~b.txt", "x", 500);
+    let body = ok(&f.app(&[]), "/api/history?folder=t&path=sub/a~b.txt").await;
+    assert_eq!(body["state"], "deleted");
+    assert_eq!(body["versions"], json!([{"id": "trash", "replaced": 500, "written": null, "size": 1}]));
+}
+
+#[tokio::test]
+async fn time_zone_is_applied_to_tags() {
+    let f = Fixture::new();
+    f.file("n/.stversions/a~20260715-120000.md", "x", 1);
+    let app = f.app(&[("TZ", "Europe/Berlin")]);
+    assert_eq!(ok(&app, "/api/history?folder=n&path=a.md").await["versions"][0]["replaced"], 1_784_109_600);
+}
+
+#[tokio::test]
+async fn discovers_folders_and_reports_problems() {
+    let f = Fixture::new();
+    f.file("one/.stversions/a~20260101-000000", "x", 1)
+        .file("deep/two/.stfolder/marker", "", 1)
+        .file("1/2/3/too-deep/.stversions/a", "x", 1)
+        .file("plain/readme", "x", 1)
+        .file("live/b.txt", "x", 1)
+        .file("elsewhere/b~20260101-000000.txt", "x", 1);
+    let body = ok(&f.app(&[]), "/api/folders").await;
+    assert_eq!(column(&body["folders"], "name"), ["deep/two", "one"]);
+    assert_eq!(column(&body["folders"], "versions"), [0, 1]);
+
+    let dirs = "Main=$DIR/one,Docs=$DIR/live|$DIR/elsewhere,$DIR/one,$DIR/plain,$DIR/missing";
+    let body = ok(&f.app(&[("SCAN_DIRS", dirs)]), "/api/folders").await;
+    assert_eq!(column(&body["folders"], "name"), ["Main", "Docs"]);
+    let problems = body["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].as_str().unwrap().starts_with("No Syncthing folders found"));
+    assert!(problems[1].as_str().unwrap().contains("does not exist"));
+}
+
+#[tokio::test]
+async fn warns_when_versions_are_in_the_future() {
+    let f = Fixture::new();
+    f.file("n/.stversions/a~29990101-000000.md", "x", 1);
+    let body = ok(&f.app(&[]), "/api/folders").await;
+    assert!(body["problems"][0].as_str().unwrap().contains("TZ is UTC"));
+}
+
+#[tokio::test]
+async fn recent_pages_cover_every_event_once_even_within_one_second() {
+    let f = Fixture::new();
+    for i in 0..7 {
+        f.file(&format!("n/.stversions/f{i}~20260101-000000.md"), "x", 1);
+        f.file(&format!("n/.stversions/f{i}~20260101-00000{i}.txt"), "x", 1);
+    }
+    f.file("n/f0.md", "alive", 1);
+    let app = f.app(&[]);
+    for limit in [1, 2, 3, 7, 50] {
+        let (mut seen, mut before) = (Vec::new(), String::new());
+        loop {
+            let page = ok(&app, &format!("/api/recent?limit={limit}&before={before}")).await;
+            for item in page["items"].as_array().unwrap() {
+                seen.push((-item["replaced"].as_i64().unwrap(), item["path"].as_str().unwrap().to_owned()));
+            }
+            match page["next"].as_str() {
+                Some(next) => before = next.to_owned(),
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 14, "limit {limit}");
+        assert!(seen.is_sorted(), "limit {limit}: {seen:?}");
+        seen.dedup();
+        assert_eq!(seen.len(), 14, "limit {limit}");
+    }
+}
+
+#[tokio::test]
+async fn recent_tells_changes_from_deletions() {
+    let f = Fixture::new();
+    f.file("n/live.md", "x", 9)
+        .file("n/.stversions/live~20260101-000003.md", "x", 1)
+        .file("n/.stversions/gone~20260101-000002.md", "x", 1)
+        .file("n/.stversions/gone~20260101-000001.md", "x", 1);
+    let app = f.app(&[]);
+    let body = ok(&app, "/api/recent").await;
+    assert_eq!(column(&body["items"], "change"), ["changed", "deleted", "changed"]);
+    let body = ok(&app, "/api/recent?deleted=true&folder=n").await;
+    assert_eq!(column(&body["items"], "path"), ["gone.md"]);
+    assert_eq!(body["next"], Value::Null);
+}
+
+#[tokio::test]
+async fn unmounted_live_folder_is_not_reported_as_deleted() {
+    let f = Fixture::new();
+    f.file("versions/a~20260101-000000.md", "x", 1);
+    let app = f.app(&[("SCAN_DIRS", "N=$DIR/not-mounted|$DIR/versions")]);
+    assert_eq!(ok(&app, "/api/recent").await["items"][0]["change"], "unknown");
+    assert_eq!(ok(&app, "/api/recent?deleted=true").await["items"], json!([]));
+}
+
+#[tokio::test]
+async fn tree_lists_one_level() {
+    let f = Fixture::new();
+    // `a`, `a-b` and `a/` sort around the slash, which is easy to get wrong.
+    f.file("n/.stversions/a~20260101-000000", "x", 1)
+        .file("n/.stversions/a-b/x~20260101-000000.md", "x", 1)
+        .file("n/.stversions/a/x~20260101-000000.md", "x", 1)
+        .file("n/.stversions/a/x~20260101-000001.md", "x", 1)
+        .file("n/.stversions/a/sub/y~20260101-000000.md", "x", 1)
+        .file("n/.stversions/a0~20260101-000000", "x", 1);
+    let app = f.app(&[]);
+    let root = ok(&app, "/api/tree?folder=n").await;
+    assert_eq!(root["dirs"], json!([{"name": "a-b", "files": 1}, {"name": "a", "files": 2}]));
+    assert_eq!(column(&root["files"], "path"), ["a", "a0"]);
+    let sub = ok(&app, "/api/tree?folder=n&path=a").await;
+    assert_eq!(sub["dirs"], json!([{"name": "sub", "files": 1}]));
+    assert_eq!(sub["files"][0]["path"], "a/x.md");
+    assert_eq!(sub["files"][0]["versions"], 2);
+}
+
+#[tokio::test]
+async fn search_ignores_case_and_prefers_file_names() {
+    let f = Fixture::new();
+    f.file("n/.stversions/Crème/budget~20260101-000000.md", "x", 1)
+        .file("n/.stversions/z/CRÈME 2026~20260101-000000.md", "x", 1)
+        .file("n/.stversions/other~20260101-000000.md", "x", 1);
+    let app = f.app(&[]);
+    let find = async |q: &str| {
+        let body = ok(&app, &format!("/api/search?q={q}")).await;
+        column(&body["files"], "path").iter().map(|p| p.as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let word = "cr%C3%A8me"; // crème
+    assert_eq!(find(word).await, ["z/CRÈME 2026.md", "Crème/budget.md"]);
+    assert_eq!(find(&format!("{word}%20BUDGET")).await, ["Crème/budget.md"]);
+    assert_eq!(find("%20").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn never_leaves_the_version_directory() {
+    let f = Fixture::new();
+    f.file("secret/key.txt", "x", 1).file("n/.stversions/a~20260101-000000.md", "x", 1);
+    std::os::unix::fs::symlink(f.0.join("secret"), f.0.join("n/.stversions/link")).unwrap();
+    std::os::unix::fs::symlink(f.0.join("secret/key.txt"), f.0.join("n/.stversions/key.txt")).unwrap();
+    let app = f.app(&[]);
+    assert_eq!(ok(&app, "/api/folders").await["folders"][0]["files"], 1);
+    for path in ["../secret/key.txt", "link/key.txt", "key.txt", "/etc/passwd", ""] {
+        let (status, _) = get(&app, &format!("/api/history?folder=n&path={path}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let tree = ok(&app, "/api/tree?folder=n&path=../secret").await;
+    assert_eq!((&tree["dirs"], &tree["files"]), (&json!([]), &json!([])));
+}
+
+#[tokio::test]
+async fn reports_an_unreadable_version_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.file("n/.stversions/a~20260101-000000.md", "x", 1);
+    let dir: &Path = &f.0.join("n/.stversions");
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let is_root = fs::read_dir(dir).is_ok();
+    let body = ok(&f.app(&[]), "/api/folders").await;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    if !is_root {
+        assert!(body["folders"][0]["error"].as_str().unwrap().contains("same user as Syncthing"));
+    }
+}
+
+#[tokio::test]
+async fn rejects_bad_requests() {
+    let f = Fixture::new();
+    f.file("n/.stversions/a~20260101-000000.md", "x", 1);
+    let app = f.app(&[("ALLOWED_HOSTS", "nas.local")]);
+    let status = async |host: &str, uri: &str| {
+        let request = Request::get(uri).header("host", host).body(Body::empty()).unwrap();
+        app.clone().oneshot(request).await.unwrap().status().as_u16()
+    };
+    assert_eq!(status("nas.local:8080", "/api/folders").await, 200);
+    assert_eq!(status("NAS.local", "/").await, 200);
+    assert_eq!(status("evil.example", "/api/folders").await, 403);
+    assert_eq!(status("evil.example", "/").await, 403);
+    assert_eq!(status("evil.example", "/healthz").await, 200);
+    for always in ["localhost:8080", "127.0.0.1:8080", "[::1]:8080", "192.168.1.5"] {
+        assert_eq!(status(always, "/api/folders").await, 200, "{always}");
+    }
+    assert_eq!(status("nas.local", "/api/recent?before=junk").await, 400);
+    assert_eq!(status("nas.local", "/api/recent?folder=nope").await, 404);
+    assert_eq!(status("nas.local", "/api/nope").await, 404);
+    assert_eq!(status("nas.local", "/nope").await, 404);
+}
+
+#[tokio::test]
+async fn sends_security_and_cache_headers() {
+    let f = Fixture::new();
+    let app = f.app(&[]);
+    for (uri, cache) in [("/", "no-cache"), ("/api/folders", "no-store")] {
+        let response = app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.headers()["cache-control"], cache, "{uri}");
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        assert!(response.headers()["content-security-policy"].to_str().unwrap().starts_with("default-src 'self'"));
+    }
+}
+
+#[tokio::test]
+async fn compares_versions_as_text() {
+    let f = Fixture::new();
+    f.file("n/a.md", "one\r\n2\r\n", 3).file("n/.stversions/a~20260101-000002.md", "one\ntwo", 2).file(
+        "n/.stversions/a~20260101-000001.md",
+        "one\n",
+        1,
+    );
+    let app = f.app(&[]);
+    let url = "/api/diff?folder=n&path=a.md";
+    let info = |line_endings: &str, final_newline: bool| json!({"encoding": "UTF-8", "line_endings": line_endings, "final_newline": final_newline});
+    assert_eq!(
+        ok(&app, &format!("{url}&a=20260101-000002&b=live")).await,
+        json!({
+            "kind": "text", "identical": false, "a": info("LF", false), "b": info("CRLF", true),
+            "added": 1, "removed": 1, "lines": 2, "truncated": false, "whole_fits": true,
+            "hunks": [{"a": 1, "b": 1, "rows": [[" ", "one"], ["-", "two"], ["+", "2"]]}],
+        })
+    );
+    // Without an older version the content itself is returned.
+    let content = ok(&app, &format!("{url}&b=20260101-000002")).await;
+    assert_eq!(content["hunks"][0]["rows"], json!([[" ", "one"], [" ", "two"]]));
+    // Any order is allowed.
+    let back = ok(&app, &format!("{url}&a=live&b=20260101-000001")).await;
+    assert_eq!((&back["added"], &back["removed"]), (&json!(0), &json!(1)));
+
+    for bad in ["&a=20260101-000009&b=live", "&b=trash", "&a=../x&b=live"] {
+        assert_eq!(get(&app, &format!("{url}{bad}")).await.0, StatusCode::NOT_FOUND, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn does_not_compare_binary_or_large_files_as_text() {
+    let f = Fixture::new();
+    f.file("n/a.png", b"\x89PNG\0new", 3)
+        .file("n/.stversions/a~20260101-000001.png", b"\x89PNG\0old", 1)
+        .file("n/b.txt", "x".repeat(101), 3)
+        .file("n/.stversions/b~20260101-000001.txt", "x", 1)
+        .file("n/c.txt", "y".repeat(100), 3)
+        .file("n/.stversions/c~20260101-000001.txt", "y".repeat(100), 1);
+    let app = f.app(&[("MAX_DIFF_BYTES", "100")]);
+    let diff = async |path: &str| ok(&app, &format!("/api/diff?folder=n&path={path}&a=20260101-000001&b=live")).await;
+    assert_eq!(diff("a.png").await, json!({"kind": "binary", "identical": false}));
+    assert_eq!(diff("b.txt").await, json!({"kind": "too_large", "limit": 100}));
+    assert_eq!(diff("c.txt").await["identical"], true);
+}
+
+#[tokio::test]
+async fn downloads_any_version_as_an_attachment() {
+    let f = Fixture::new();
+    let page = "<script>alert(1)</script>";
+    f.file("n/Crème 1.html", page, 3)
+        .file("n/.stversions/Crème 1~20260101-000002.html", "new style", 2)
+        .file("n/.stversions/Crème 1.html~20260101-000001", "old style", 1)
+        .file("n/.stversions/plain.txt", "trash", 1);
+    let app = f.app(&[]);
+    let name = "Cr%C3%A8me%201";
+    for (path, v, content, file_name) in [
+        (format!("{name}.html"), "live", page, format!("{name}.html")),
+        (format!("{name}.html"), "20260101-000002", "new style", format!("{name}~20260101-000002.html")),
+        (format!("{name}.html"), "20260101-000001", "old style", format!("{name}~20260101-000001.html")),
+        ("plain.txt".into(), "trash", "trash", "plain.txt".into()),
+    ] {
+        let request = Request::get(format!("/api/raw?folder=n&path={path}&v={v}")).body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{v}");
+        let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
+        assert_eq!(header("content-type"), "application/octet-stream");
+        assert_eq!(header("content-disposition"), format!("attachment; filename*=UTF-8''{file_name}"));
+        assert_eq!(header("content-security-policy"), "default-src 'none'; sandbox");
+        assert_eq!(header("x-content-type-options"), "nosniff");
+        assert_eq!(header("content-length"), content.len().to_string());
+        assert_eq!(to_bytes(response.into_body(), usize::MAX).await.unwrap(), content);
+    }
+}
+
+#[tokio::test]
+async fn never_reads_through_symlinks() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    f.file("secret/key.txt", "secret", 1).file("n/.stversions/dir/key~20260101-000000.txt", "x", 1).file(
+        "n/.stversions/key~20260101-000000.txt",
+        "x",
+        1,
+    );
+    let app = f.app(&[]);
+    // A device replaces a directory and a file by links that lead elsewhere.
+    symlink(f.0.join("secret"), f.0.join("n/dir")).unwrap();
+    symlink(f.0.join("secret/key.txt"), f.0.join("n/key.txt")).unwrap();
+    fs::rename(f.0.join("n/.stversions/dir"), f.0.join("n/.stversions/moved")).unwrap();
+    symlink(f.0.join("secret"), f.0.join("n/.stversions/dir")).unwrap();
+    for path in ["dir/key.txt", "key.txt"] {
+        assert_eq!(ok(&app, &format!("/api/history?folder=n&path={path}")).await["state"], "deleted", "{path}");
+        for uri in [format!("/api/raw?folder=n&path={path}&v=live"), format!("/api/diff?folder=n&path={path}&b=live")] {
+            assert_eq!(get(&app, &uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+    let version = "/api/raw?folder=n&path=dir/key.txt&v=20260101-000000";
+    assert_eq!(get(&app, version).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn recent_items_name_the_version_that_followed() {
+    let f = Fixture::new();
+    f.file("n/a.md", "x", 9)
+        .file("n/.stversions/a~20260101-000003.md", "x", 1)
+        .file("n/.stversions/a~20260101-000001.md", "x", 1)
+        .file("n/.stversions/gone~20260101-000002.md", "x", 1);
+    let body = ok(&f.app(&[]), "/api/recent").await;
+    assert_eq!(column(&body["items"], "next"), [&json!("live"), &Value::Null, &json!("20260101-000003")]);
+}
+
+#[tokio::test]
+async fn host_names_must_be_allowed_unless_opened_to_all() {
+    let f = Fixture::new();
+    for (hosts, name, expected) in [("", "nas.local", 403), ("*", "nas.local", 200), ("", "localhost", 200)] {
+        let request = Request::get("/api/folders").header("host", name).body(Body::empty()).unwrap();
+        let response = f.app(&[("ALLOWED_HOSTS", hosts)]).oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), expected, "{hosts:?} {name}");
+    }
+}
+
+#[tokio::test]
+async fn reports_wrong_paths_of_separate_version_directories() {
+    let f = Fixture::new();
+    f.file("versions/a~20260101-000000.md", "x", 1);
+    fs::create_dir(f.0.join("empty")).unwrap();
+    let app = f.app(&[("SCAN_DIRS", "A=$DIR/empty|$DIR/typo,B=$DIR/empty|$DIR/versions,$DIR/x,$DIR/x")]);
+    let body = ok(&app, "/api/folders").await;
+    assert_eq!(column(&body["folders"], "name"), ["B"]);
+    let problems: Vec<_> = body["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(problems[0].contains("typo: it does not exist"));
+    assert!(problems[1].contains("Cannot see any files in"));
+    // An empty mount says nothing about whether files were deleted.
+    assert_eq!(ok(&app, "/api/recent").await["items"][0]["change"], "unknown");
+}
+
+#[tokio::test]
+async fn reports_directories_that_cannot_be_searched() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.file("ok/.stversions/a~20260101-000000.md", "x", 1).file("private/.stversions/a", "x", 1).file(
+        "lost+found/x",
+        "",
+        1,
+    );
+    let set = |mode| {
+        for name in ["private", "lost+found"] {
+            fs::set_permissions(f.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o000);
+    let is_root = fs::read_dir(f.0.join("private")).is_ok();
+    let body = ok(&f.app(&[]), "/api/folders").await;
+    set(0o700);
+    if !is_root {
+        assert_eq!(column(&body["folders"], "name"), ["ok"]);
+        assert!(body["problems"][0].as_str().unwrap().starts_with("Cannot look into private in"));
+    }
+}
+
+#[tokio::test]
+async fn lists_a_version_once_when_both_naming_styles_exist() {
+    let f = Fixture::new();
+    f.file("n/.stversions/a~20260101-000000.txt", "x", 1).file("n/.stversions/a.txt~20260101-000000", "x", 1);
+    let body = ok(&f.app(&[]), "/api/history?folder=n&path=a.txt").await;
+    assert_eq!(body["versions"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_abandoned_scan_does_not_block_the_next() {
+    let f = Fixture::new();
+    let dir = f.0.to_str().unwrap().to_owned();
+    let store = Store::new(Config::from_env(&|key| (key == "SCAN_DIRS").then(|| dir.clone())).unwrap());
+    let scan = store.start_scan(false).unwrap();
+    assert!(store.start_scan(true).is_none());
+    drop(scan);
+    assert!(!store.is_scanning());
+    store.start_scan(false).unwrap().run();
+    assert!(store.start_scan(false).is_none(), "the index is fresh");
+    assert_eq!(store.snapshot().number, 1);
+}
+
+#[tokio::test]
+async fn every_specified_endpoint_exists() {
+    let f = Fixture::new();
+    f.file("n/.stversions/a~20260101-000000.md", "x", 1);
+    let app = f.app(&[]);
+    for (method, path) in openapi::operations() {
+        let (status, body) = send(&app, method, &format!("/api{path}")).await;
+        assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
+        assert_ne!(body["error"], "no such endpoint", "{method} {path}");
+    }
+}
+
+#[tokio::test]
+async fn explains_wrong_parameters() {
+    let app = Fixture::new().app(&[]);
+    for (uri, reason) in [
+        ("/api/history?folder=n", "missing field `path`"),
+        ("/api/diff?folder=n&path=a", "missing field `b`"),
+        ("/api/recent?limit=many", "limit: invalid digit"),
+        ("/api/recent?before=junk", "bad cursor"),
+    ] {
+        let (status, body) = get(&app, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+        assert!(body["error"].as_str().unwrap().contains(reason), "{uri}: {body}");
+    }
+}

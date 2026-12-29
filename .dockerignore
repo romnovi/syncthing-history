@@ -1,0 +1,7 @@
+*
+!backend
+!ui
+!LICENSE
+backend/target
+ui/node_modules
+ui/dist

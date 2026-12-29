@@ -1,0 +1,466 @@
+# The contract between backend/ and ui/. Types have the names used in
+# backend/src/http.rs.
+#
+# After a change run `make client`, which generates ui/src/lib/client.ts. The
+# backend's API tests check every answer against this file.
+openapi: 3.1.1
+info:
+  title: syncthing-history
+  version: '1'
+  summary: Read-only access to the file versions Syncthing keeps.
+  description: |
+    All times are Unix seconds.
+
+    There is no login. Requests whose `Host` is a name that is not in the
+    `ALLOWED_HOSTS` setting are answered with 403 and a plain text explanation.
+
+    Most requests also start a scan in the background if the index is older than
+    `INDEX_TTL`. They answer from the current index and do not wait for the scan.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /api
+
+paths:
+  /folders:
+    get:
+      operationId: getFolders
+      summary: Folders, problems and the state of the index
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Overview' }
+
+  /rescan:
+    post:
+      operationId: rescan
+      summary: Scan now, even if the index is fresh
+      responses:
+        '202':
+          description: The scan runs in the background. `getFolders` tells when it is done.
+
+  /recent:
+    get:
+      operationId: getRecent
+      summary: Replaced and deleted versions, newest first
+      parameters:
+        - $ref: '#/components/parameters/FolderFilter'
+        - name: before
+          in: query
+          description: The `next` value of the previous page. Empty or missing for the first page.
+          schema: { type: string }
+        - name: limit
+          in: query
+          description: Values outside the range are moved into it.
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: deleted
+          in: query
+          description: Only files that no longer exist.
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Recent' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /tree:
+    get:
+      operationId: getTree
+      summary: One directory level of files that have saved versions
+      parameters:
+        - $ref: '#/components/parameters/Folder'
+        - name: path
+          in: query
+          description: Directory within the folder. Empty for the folder itself.
+          schema: { type: string, default: '' }
+      responses:
+        '200':
+          description: OK. A directory without saved versions is empty.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tree' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /search:
+    get:
+      operationId: searchFiles
+      summary: Files with saved versions, by a part of their path
+      parameters:
+        - $ref: '#/components/parameters/FolderFilter'
+        - name: q
+          in: query
+          description: Upper and lower case are the same.
+          schema: { type: string, default: '' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /history:
+    get:
+      operationId: getHistory
+      summary: All versions of one file
+      parameters:
+        - $ref: '#/components/parameters/Folder'
+        - $ref: '#/components/parameters/Path'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/History' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /diff:
+    get:
+      operationId: compareVersions
+      summary: The differences between two versions, or the text of one
+      parameters:
+        - $ref: '#/components/parameters/Folder'
+        - $ref: '#/components/parameters/Path'
+        - name: a
+          in: query
+          description: Id of the older version. If empty or missing, the whole text of `b` is returned.
+          schema: { $ref: '#/components/schemas/VersionId' }
+        - name: b
+          in: query
+          required: true
+          description: Id of the newer version.
+          schema: { $ref: '#/components/schemas/VersionId' }
+        - name: whole
+          in: query
+          description: Include all unchanged lines.
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Comparison' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Unreadable' }
+
+  /raw:
+    get:
+      operationId: downloadVersion
+      summary: The content of one version, as a download
+      parameters:
+        - $ref: '#/components/parameters/Folder'
+        - $ref: '#/components/parameters/Path'
+        - name: v
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/VersionId' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            Content-Disposition:
+              description: Always `attachment`, with the name the file has on disk.
+              schema: { type: string }
+          content:
+            application/octet-stream: {}
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Unreadable' }
+
+components:
+  parameters:
+    Folder:
+      name: folder
+      in: query
+      required: true
+      description: Name of a folder, as listed by `getFolders`.
+      schema: { type: string }
+    FolderFilter:
+      name: folder
+      in: query
+      description: Name of a folder. Empty or missing includes all folders.
+      schema: { type: string }
+    Path:
+      name: path
+      in: query
+      required: true
+      description: Path of a file within the folder.
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: A parameter is missing or invalid.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Forbidden:
+      description: The server has no permission to read the file.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    NotFound:
+      description: No such folder, file or version.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Unreadable:
+      description: The file could not be read.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+
+  schemas:
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: A message for people. }
+
+    VersionId:
+      type: string
+      description: |
+        `live` for the current file, `trash` for a version kept by trash can
+        versioning, otherwise the time in the name of the version.
+      examples: [live, trash, 20260131-184500]
+
+    FileState:
+      type: string
+      enum: [live, deleted, unknown]
+      description: '`unknown` if the synced folder itself cannot be read.'
+
+    Overview:
+      type: object
+      required: [folders, problems, scanning, scanned, scan, time_zone]
+      properties:
+        folders:
+          type: array
+          items: { $ref: '#/components/schemas/FolderInfo' }
+        problems:
+          type: array
+          description: Messages for the user about the setup.
+          items: { type: string }
+        scanning: { type: boolean }
+        scanned:
+          type: [integer, 'null']
+          description: When the last scan finished. Null before the first one.
+        scan:
+          type: integer
+          description: Changes whenever there is a new index.
+        time_zone: { type: string }
+
+    FolderInfo:
+      type: object
+      required: [name, files, versions, bytes, skipped, error]
+      properties:
+        name: { type: string }
+        files: { type: integer }
+        versions: { type: integer }
+        bytes: { type: integer, description: Total size of all versions. }
+        skipped: { type: integer, description: Entries that could not be read. }
+        error: { type: [string, 'null'] }
+
+    VersionInfo:
+      type: object
+      required: [id, replaced, written, size]
+      properties:
+        id: { $ref: '#/components/schemas/VersionId' }
+        replaced:
+          type: integer
+          description: When this content was replaced or deleted.
+        written:
+          type: [integer, 'null']
+          description: When this content was written. Null for trash can files, which do not keep it.
+        size: { type: integer }
+
+    Recent:
+      type: object
+      required: [items, next]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/RecentItem' }
+        next:
+          type: [string, 'null']
+          description: |
+            Pass it as `before` to get the next page. A page can be short, or
+            even empty, and still have a next one.
+
+    RecentItem:
+      type: object
+      required: [folder, path, change, next, id, replaced, written, size]
+      properties:
+        folder: { type: string }
+        path: { type: string }
+        change:
+          type: string
+          enum: [changed, deleted, unknown]
+        next:
+          type: [string, 'null']
+          description: Id of the version that came after this one. Null if the file was deleted.
+        id: { $ref: '#/components/schemas/VersionId' }
+        replaced: { type: integer }
+        written: { type: [integer, 'null'] }
+        size: { type: integer }
+
+    Tree:
+      type: object
+      required: [dirs, files, truncated]
+      properties:
+        dirs:
+          type: array
+          items: { $ref: '#/components/schemas/TreeDir' }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/FileInfo' }
+        truncated:
+          type: boolean
+          description: True if the directory has more files than are returned.
+
+    TreeDir:
+      type: object
+      required: [name, files]
+      properties:
+        name: { type: string }
+        files: { type: integer, description: Files below it that have saved versions. }
+
+    FileInfo:
+      type: object
+      required: [folder, path, versions, replaced, state]
+      properties:
+        folder: { type: string }
+        path: { type: string }
+        versions: { type: integer, description: Number of saved versions. }
+        replaced: { type: integer, description: When the newest version was replaced. }
+        state: { $ref: '#/components/schemas/FileState' }
+
+    SearchResult:
+      type: object
+      required: [files, truncated]
+      properties:
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/FileInfo' }
+        truncated: { type: boolean, description: True if there are more matches. }
+
+    History:
+      type: object
+      required: [folder, path, state, live, versions]
+      properties:
+        folder: { type: string }
+        path: { type: string }
+        state: { $ref: '#/components/schemas/FileState' }
+        live:
+          description: The current file. Null if it was deleted or cannot be read.
+          oneOf:
+            - { $ref: '#/components/schemas/LiveInfo' }
+            - { type: 'null' }
+        versions:
+          type: array
+          description: Newest first.
+          items: { $ref: '#/components/schemas/VersionInfo' }
+
+    LiveInfo:
+      type: object
+      required: [written, size]
+      properties:
+        written: { type: integer }
+        size: { type: integer }
+
+    Comparison:
+      oneOf:
+        - { $ref: '#/components/schemas/TextComparison' }
+        - { $ref: '#/components/schemas/BinaryComparison' }
+        - { $ref: '#/components/schemas/TooLarge' }
+      discriminator:
+        propertyName: kind
+        mapping:
+          text: '#/components/schemas/TextComparison'
+          binary: '#/components/schemas/BinaryComparison'
+          too_large: '#/components/schemas/TooLarge'
+
+    TextComparison:
+      type: object
+      required: [kind, identical, a, b, added, removed, lines, hunks, truncated, whole_fits]
+      properties:
+        kind: { type: string, const: text }
+        identical: { type: boolean, description: True if both files have the same bytes. }
+        a: { $ref: '#/components/schemas/TextInfo' }
+        b: { $ref: '#/components/schemas/TextInfo' }
+        added: { type: integer }
+        removed: { type: integer }
+        lines: { type: integer, description: Number of lines in the newer text. }
+        hunks:
+          type: array
+          items: { $ref: '#/components/schemas/Hunk' }
+        truncated: { type: boolean, description: True if `hunks` stops at the row limit. }
+        whole_fits:
+          type: boolean
+          description: Whether the texts would fit within the row limit with all unchanged lines.
+
+    BinaryComparison:
+      type: object
+      description: At least one of the versions is not text.
+      required: [kind, identical]
+      properties:
+        kind: { type: string, const: binary }
+        identical: { type: boolean }
+
+    TooLarge:
+      type: object
+      description: At least one of the versions is larger than `MAX_DIFF_BYTES`.
+      required: [kind, limit]
+      properties:
+        kind: { type: string, const: too_large }
+        limit: { type: integer, description: The largest size that is compared, in bytes. }
+
+    TextInfo:
+      type: object
+      description: Details that a line-by-line view cannot show.
+      required: [encoding, line_endings, final_newline]
+      properties:
+        encoding: { type: string, examples: [UTF-8] }
+        line_endings:
+          type: string
+          enum: [LF, CRLF, mixed, none]
+          description: '`none` for a single line.'
+        final_newline: { type: boolean }
+
+    Hunk:
+      type: object
+      description: |
+        A run of changed lines with context. `a` and `b` are the line numbers it
+        starts at in the older and the newer text, counted from 1.
+      required: [a, b, rows]
+      properties:
+        a: { type: integer }
+        b: { type: integer }
+        rows:
+          type: array
+          items: { $ref: '#/components/schemas/Row' }
+
+    RowOp:
+      type: string
+      enum: [' ', '-', '+']
+      description: Unchanged, removed or added.
+
+    Row:
+      type: array
+      description: |
+        One line: the operation, and then its text in parts. Every second
+        part is a marked change, as in `["+", "same ", "new"]`.
+      prefixItems:
+        - { $ref: '#/components/schemas/RowOp' }
+      items: { type: string }
+      minItems: 1

@@ -1,0 +1,4 @@
+# The Rust version for development, CI and the container. To update it, change it
+# here and in the Containerfile, then fix what the new lints find.
+[toolchain]
+channel = "1.101.0"

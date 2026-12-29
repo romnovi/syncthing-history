@@ -1,0 +1,573 @@
+//! The HTTP API, described in openapi.yaml. Everything is read-only.
+
+use crate::{
+    assets, diff,
+    index::{UNKNOWN, Version},
+    query::{self, Change, Cursor},
+    store::{Folder, Live, Snapshot, Store},
+    text::{self, TextInfo},
+    versions::tagged_paths,
+};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::{FromRequestParts, Query, Request, State},
+    http::{HeaderValue, StatusCode, header, request::Parts},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    borrow::Cow,
+    fmt::Write as _,
+    fs::File,
+    io::{self, Read},
+    net::IpAddr,
+    sync::Arc,
+};
+use tokio_util::io::ReaderStream;
+
+const PAGE: usize = 50;
+const MAX_PAGE: usize = 200;
+/// How many files one "deleted" request may check on disk.
+const MAX_CHECKS: usize = 1000;
+const MAX_DIR_FILES: usize = 1000;
+const MAX_RESULTS: usize = 100;
+/// Version id of the current file.
+const LIVE: &str = "live";
+
+type App = Arc<Store>;
+type ApiResult<T> = Result<Json<T>, ApiError>;
+
+pub fn router(store: App) -> Router {
+    let api = Router::new()
+        .route("/folders", get(folders))
+        .route("/recent", get(recent))
+        .route("/tree", get(tree))
+        .route("/search", get(search))
+        .route("/history", get(history))
+        .route("/diff", get(compare))
+        .route("/raw", get(raw))
+        .route("/rescan", post(rescan))
+        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "no such endpoint") });
+    Router::new()
+        .nest("/api", api)
+        .fallback(get(assets::serve))
+        .layer(middleware::from_fn_with_state(store.clone(), check_host))
+        // Added after the host check, so container health checks always work.
+        .route("/healthz", get(|| async { "ok" }))
+        .layer(middleware::map_response(add_headers))
+        .with_state(store)
+}
+
+struct ApiError(StatusCode, Cow<'static, str>);
+
+impl ApiError {
+    const fn new(status: StatusCode, message: &'static str) -> ApiError {
+        ApiError(status, Cow::Borrowed(message))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        #[derive(Serialize)]
+        struct Body {
+            error: Cow<'static, str>,
+        }
+        (self.0, Json(Body { error: self.1 })).into_response()
+    }
+}
+
+/// Parameters from the URL. Unlike `Query`, it reports mistakes as JSON.
+struct Params<T>(T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Params<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        match Query::from_request_parts(parts, state).await {
+            Ok(Query(params)) => Ok(Params(params)),
+            Err(e) => Err(ApiError(StatusCode::BAD_REQUEST, e.body_text().into())),
+        }
+    }
+}
+
+/// Stops DNS rebinding, where a public site points its own name at this server
+/// and then reads it through the visitor's browser. That needs a host name, so
+/// addresses and localhost are always fine.
+async fn check_host(State(store): State<App>, request: Request, next: Next) -> Response {
+    let host = request.headers().get(header::HOST).map(|h| h.to_str().unwrap_or("?"));
+    if host.is_none_or(|host| host_allowed(host, &store.config.allowed_hosts)) {
+        return next.run(request).await;
+    }
+    let help = "This host name is not allowed.\n\nAdd it to the ALLOWED_HOSTS setting of syncthing-history, \
+                for example ALLOWED_HOSTS=nas.local\n";
+    (StatusCode::FORBIDDEN, help).into_response()
+}
+
+fn host_allowed(host: &str, allowed: &[String]) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let address = name.trim_start_matches('[').trim_end_matches(']');
+    address.parse::<IpAddr>().is_ok()
+        || name.eq_ignore_ascii_case("localhost")
+        || allowed.iter().any(|a| a == "*" || a.eq_ignore_ascii_case(name))
+}
+
+async fn add_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.entry(name).or_insert(HeaderValue::from_static(value));
+    }
+    headers.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Starts a scan in the background if one is due.
+pub fn refresh(store: &App, force: bool) {
+    if let Some(scan) = store.start_scan(force) {
+        tokio::task::spawn_blocking(move || scan.run());
+    }
+}
+
+/// Runs a query off the event loop, because it may touch a slow disk.
+async fn with_snapshot<T: Send + 'static>(
+    store: App,
+    query: impl FnOnce(&Snapshot) -> Result<T, ApiError> + Send + 'static,
+) -> ApiResult<T> {
+    refresh(&store, false);
+    let snapshot = store.snapshot();
+    match tokio::task::spawn_blocking(move || query(&snapshot)).await {
+        Ok(result) => result.map(Json),
+        Err(_) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")),
+    }
+}
+
+fn find_folder(snapshot: &Snapshot, name: &str) -> Result<usize, ApiError> {
+    let found = snapshot.folders.iter().position(|f| f.name == name);
+    found.ok_or(ApiError::new(StatusCode::NOT_FOUND, "no such folder"))
+}
+
+fn find_file<'a>(snapshot: &'a Snapshot, folder: &str, path: &str) -> Result<(&'a Folder, usize), ApiError> {
+    let folder = &snapshot.folders[find_folder(snapshot, folder)?];
+    let file = folder.index.find(path).ok_or(ApiError::new(StatusCode::NOT_FOUND, "no versions of this file"))?;
+    Ok((folder, file))
+}
+
+/// An empty or missing folder name means all folders.
+fn folder_filter(snapshot: &Snapshot, name: Option<&str>) -> Result<Option<usize>, ApiError> {
+    name.filter(|n| !n.is_empty()).map(|n| find_folder(snapshot, n)).transpose()
+}
+
+#[derive(Serialize)]
+struct Overview {
+    folders: Vec<FolderInfo>,
+    problems: Vec<String>,
+    scanning: bool,
+    scanned: Option<i64>,
+    /// Changes whenever there is a new index.
+    scan: u64,
+    time_zone: String,
+}
+
+#[derive(Serialize)]
+struct FolderInfo {
+    name: String,
+    files: usize,
+    versions: usize,
+    bytes: u64,
+    skipped: usize,
+    error: Option<String>,
+}
+
+async fn folders(State(store): State<App>) -> Json<Overview> {
+    refresh(&store, false);
+    // Read before the snapshot: a scan ending in between is then reported as
+    // still running, and the UI asks again instead of missing the result.
+    let scanning = store.is_scanning();
+    let snapshot = store.snapshot();
+    let info = |f: &Folder| FolderInfo {
+        name: f.name.clone(),
+        files: f.index.file_count(),
+        versions: f.index.version_count(),
+        bytes: f.index.bytes,
+        skipped: f.skipped,
+        error: f.error.clone(),
+    };
+    Json(Overview {
+        folders: snapshot.folders.iter().map(info).collect(),
+        problems: snapshot.problems.clone(),
+        scanning,
+        scanned: snapshot.scanned,
+        scan: snapshot.number,
+        time_zone: store.config.tz_name.clone(),
+    })
+}
+
+async fn rescan(State(store): State<App>) -> StatusCode {
+    refresh(&store, true);
+    StatusCode::ACCEPTED
+}
+
+#[derive(Serialize)]
+struct VersionInfo {
+    id: String,
+    replaced: i64,
+    /// Missing for trash can files, which only keep the time of replacement.
+    written: Option<i64>,
+    size: u64,
+}
+
+impl From<&Version> for VersionInfo {
+    fn from(v: &Version) -> Self {
+        let written = (v.written != UNKNOWN).then_some(v.written);
+        VersionInfo { id: v.tag.id(), replaced: v.replaced, written, size: v.size }
+    }
+}
+
+#[derive(Deserialize)]
+struct RecentQuery {
+    folder: Option<String>,
+    before: Option<String>,
+    limit: Option<usize>,
+    #[serde(default)]
+    deleted: bool,
+}
+
+#[derive(Serialize)]
+struct Recent {
+    items: Vec<RecentItem>,
+    /// Pass as `before` to get the next page. A page can be short, or even
+    /// empty, and still have a next one.
+    next: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RecentItem {
+    folder: String,
+    path: String,
+    change: &'static str,
+    /// The version that came after this one, `live` if that is the current file.
+    next: Option<String>,
+    #[serde(flatten)]
+    version: VersionInfo,
+}
+
+async fn recent(State(store): State<App>, Params(q): Params<RecentQuery>) -> ApiResult<Recent> {
+    let cursor = match q.before.as_deref().filter(|b| !b.is_empty()) {
+        Some(text) => Some(text.parse::<Cursor>().map_err(|()| ApiError::new(StatusCode::BAD_REQUEST, "bad cursor"))?),
+        None => None,
+    };
+    let limit = q.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
+    with_snapshot(store, move |snapshot| {
+        let folder = folder_filter(snapshot, q.folder.as_deref())?;
+        let batch = if q.deleted { MAX_CHECKS } else { limit };
+        let events = query::events(snapshot, folder, q.deleted, cursor, batch);
+        let mut items = Vec::new();
+        let mut checked = 0;
+        for event in &events {
+            if items.len() == limit {
+                break;
+            }
+            checked += 1;
+            let folder = &snapshot.folders[event.folder];
+            let change = query::change(folder, event);
+            if q.deleted && change != Change::Deleted {
+                continue;
+            }
+            let versions = folder.index.versions(event.file);
+            let next = match versions.get(event.version + 1) {
+                Some(version) => Some(version.tag.id()),
+                None => (change == Change::Changed).then(|| LIVE.to_owned()),
+            };
+            items.push(RecentItem {
+                next,
+                folder: folder.name.clone(),
+                path: folder.index.path(event.file).to_owned(),
+                change: match change {
+                    Change::Changed => "changed",
+                    Change::Deleted => "deleted",
+                    Change::Unknown => "unknown",
+                },
+                version: (&versions[event.version]).into(),
+            });
+        }
+        let at_end = checked == events.len() && events.len() < batch;
+        let next = if at_end { None } else { Cursor::after(cursor, &events[..checked]) };
+        Ok(Recent { items, next: next.map(|c| c.to_string()) })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct TreeQuery {
+    folder: String,
+    /// Empty for the folder itself.
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Serialize)]
+struct Tree {
+    dirs: Vec<TreeDir>,
+    files: Vec<FileInfo>,
+    /// True when the directory has more files than are returned.
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct TreeDir {
+    name: String,
+    files: usize,
+}
+
+#[derive(Serialize)]
+struct FileInfo {
+    folder: String,
+    path: String,
+    versions: usize,
+    replaced: i64,
+    /// `live`, `deleted` or `unknown`.
+    state: &'static str,
+}
+
+fn state(live: Live) -> &'static str {
+    match live {
+        Live::File { .. } => "live",
+        Live::Gone => "deleted",
+        Live::Unknown => "unknown",
+    }
+}
+
+fn file_info(folder: &Folder, file: usize) -> FileInfo {
+    let path = folder.index.path(file);
+    FileInfo {
+        folder: folder.name.clone(),
+        path: path.to_owned(),
+        versions: folder.index.versions(file).len(),
+        replaced: folder.index.latest(file).replaced,
+        state: state(folder.live(path)),
+    }
+}
+
+async fn tree(State(store): State<App>, Params(q): Params<TreeQuery>) -> ApiResult<Tree> {
+    with_snapshot(store, move |snapshot| {
+        let folder = &snapshot.folders[find_folder(snapshot, &q.folder)?];
+        let listing = folder.index.list(q.path.trim_matches('/'));
+        Ok(Tree {
+            dirs: listing
+                .dirs
+                .iter()
+                .map(|(name, files)| TreeDir { name: (*name).to_owned(), files: *files })
+                .collect(),
+            files: listing.files.iter().take(MAX_DIR_FILES).map(|f| file_info(folder, *f)).collect(),
+            truncated: listing.files.len() > MAX_DIR_FILES,
+        })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    folder: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SearchResult {
+    files: Vec<FileInfo>,
+    truncated: bool,
+}
+
+async fn search(State(store): State<App>, Params(q): Params<SearchQuery>) -> ApiResult<SearchResult> {
+    with_snapshot(store, move |snapshot| {
+        let folder = folder_filter(snapshot, q.folder.as_deref())?;
+        let (hits, truncated) = query::search(snapshot, folder, &q.q, MAX_RESULTS);
+        let files = hits.iter().map(|(folder, file)| file_info(&snapshot.folders[*folder], *file)).collect();
+        Ok(SearchResult { files, truncated })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct History {
+    folder: String,
+    path: String,
+    state: &'static str,
+    live: Option<LiveInfo>,
+    /// Newest first.
+    versions: Vec<VersionInfo>,
+}
+
+#[derive(Serialize)]
+struct LiveInfo {
+    written: i64,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    folder: String,
+    path: String,
+}
+
+async fn history(State(store): State<App>, Params(q): Params<HistoryQuery>) -> ApiResult<History> {
+    with_snapshot(store, move |snapshot| {
+        let (folder, file) = find_file(snapshot, &q.folder, &q.path)?;
+        let live = folder.live(folder.index.path(file));
+        Ok(History {
+            folder: folder.name.clone(),
+            path: folder.index.path(file).to_owned(),
+            state: state(live),
+            live: match live {
+                Live::File { written, size } => Some(LiveInfo { written, size }),
+                _ => None,
+            },
+            versions: folder.index.versions(file).iter().rev().map(Into::into).collect(),
+        })
+    })
+    .await
+}
+
+/// Opens a version by its id. Also returns the name it has on disk.
+fn open(folder: &Folder, file: usize, id: &str) -> Result<(File, u64, String), ApiError> {
+    const GONE: ApiError = ApiError::new(StatusCode::NOT_FOUND, "this version no longer exists");
+    let path = folder.index.path(file);
+    let (opened, name) = if id == LIVE {
+        (folder.open_live(path), path.to_owned())
+    } else {
+        let version = folder.index.versions(file).iter().find(|v| v.tag.id() == id).ok_or(GONE)?;
+        (folder.open_version(path, version.tag), tagged_paths(path, version.tag).swap_remove(0))
+    };
+    match opened {
+        Ok((file, size)) => Ok((file, size, name.rsplit('/').next().unwrap_or_default().to_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(GONE),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(ApiError::new(StatusCode::FORBIDDEN, "no permission to read this file"))
+        }
+        Err(_) => Err(UNREADABLE),
+    }
+}
+
+const UNREADABLE: ApiError = ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "this file could not be read");
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    folder: String,
+    path: String,
+    /// The older version. Without it, `b` is returned as it is.
+    a: Option<String>,
+    b: String,
+    /// Include all unchanged lines.
+    #[serde(default)]
+    whole: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Comparison<'a> {
+    Text {
+        identical: bool,
+        a: TextInfo,
+        b: TextInfo,
+        #[serde(flatten)]
+        changes: diff::Changes<'a>,
+    },
+    Binary {
+        identical: bool,
+    },
+    TooLarge {
+        limit: u64,
+    },
+}
+
+async fn compare(State(store): State<App>, Params(q): Params<DiffQuery>) -> Result<Response, ApiError> {
+    refresh(&store, false);
+    let snapshot = store.snapshot();
+    let limit = store.config.max_diff_bytes;
+    let permit = store.diffs.clone().acquire_owned().await;
+    let work = move || {
+        // Held until the work is done, even if the browser stops waiting.
+        let _permit = permit;
+        let (folder, file) = find_file(&snapshot, &q.folder, &q.path)?;
+        let read = |id: &str| -> Result<Option<Vec<u8>>, ApiError> {
+            let (file, size, _) = open(folder, file, id)?;
+            if size > limit {
+                return Ok(None);
+            }
+            let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+            // The file may be growing, so the size alone is not a safe limit.
+            file.take(limit).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
+            Ok(Some(bytes))
+        };
+        let b = read(&q.b)?;
+        let older = q.a.as_deref().filter(|a| !a.is_empty());
+        let a = match older {
+            Some(id) => read(id)?,
+            None => b.clone(),
+        };
+        let (Some(a), Some(b)) = (a, b) else {
+            return Ok(Json(Comparison::TooLarge { limit }).into_response());
+        };
+        let identical = a == b;
+        let (Some(a), Some(b)) = (text::decode(a), text::decode(b)) else {
+            return Ok(Json(Comparison::Binary { identical }).into_response());
+        };
+        let changes = diff::compare(&a.content, &b.content, q.whole || older.is_none());
+        Ok(Json(Comparison::Text { identical, a: a.info, b: b.info, changes }).into_response())
+    };
+    match tokio::task::spawn_blocking(work).await {
+        Ok(result) => result,
+        Err(_) => Err(UNREADABLE),
+    }
+}
+
+#[derive(Deserialize)]
+struct RawQuery {
+    folder: String,
+    path: String,
+    v: String,
+}
+
+/// Downloads a version. Old files are untrusted, so the browser is told in
+/// several ways not to display them on this origin.
+async fn raw(State(store): State<App>, Params(q): Params<RawQuery>) -> Result<Response, ApiError> {
+    let snapshot = store.snapshot();
+    let work = move || {
+        let (folder, file) = find_file(&snapshot, &q.folder, &q.path)?;
+        open(folder, file, &q.v)
+    };
+    let (file, size, name) = tokio::task::spawn_blocking(work).await.map_err(|_| UNREADABLE)??;
+    let file = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(file), size);
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{}", percent_encode(&name))),
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox".to_owned()),
+    ];
+    Ok((headers, Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024))).into_response())
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(char::from(byte)),
+            _ => {
+                let _ = write!(out, "%{byte:02X}"); // writing to a string cannot fail
+            }
+        }
+    }
+    out
+}

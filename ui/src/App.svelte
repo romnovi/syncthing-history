@@ -1,0 +1,108 @@
+<script lang="ts">
+  import { count, day, time } from './lib/format';
+  import type { Tab } from './lib/route';
+  import { checkStatus, href, replaceRoute, rescan, route, status } from './lib/state.svelte';
+  import Files from './views/Files.svelte';
+  import History from './views/History.svelte';
+  import Recent from './views/Recent.svelte';
+  import Search from './views/Search.svelte';
+
+  const TABS: [Tab, string][] = [
+    ['recent', 'Recent'],
+    ['files', 'Files'],
+    ['deleted', 'Deleted'],
+  ];
+
+  const folders = $derived(status.info?.folders ?? []);
+  const problems = $derived([
+    ...(status.error ? [status.error] : []),
+    ...(status.info?.problems ?? []),
+    ...folders.flatMap((f) => (f.error ? [f.error] : [])),
+    ...folders
+      .filter((f) => f.skipped)
+      .map((f) => `${f.name}: ${count(f.skipped, 'entry', 'entries')} could not be read and ${f.skipped === 1 ? 'is' : 'are'} not shown.`),
+  ]);
+
+  /** On a narrow screen an open file covers the list, so choosing what to list closes it. */
+  function closed() {
+    const covered = route.path && matchMedia('(max-width: 760px)').matches;
+    return covered ? { folder: '', path: '', v: '', from: '' } : null;
+  }
+
+  let typing: ReturnType<typeof setTimeout> | undefined;
+  function search(event: Event & { currentTarget: HTMLInputElement }) {
+    const q = event.currentTarget.value;
+    clearTimeout(typing);
+    typing = setTimeout(() => {
+      const close = q && closed();
+      // Closing is a step of its own, so that going back opens the file again.
+      if (close) location.hash = href({ q, ...close });
+      else replaceRoute({ q });
+    }, 150);
+  }
+
+  void checkStatus();
+</script>
+
+<svelte:head>
+  <title>{route.path ? `${route.path.split('/').at(-1)} · ` : ''}Syncthing history</title>
+</svelte:head>
+
+<div class={['app', { reading: route.path }]}>
+  <div class="top">
+    <a class="brand" href="#tab=recent">Syncthing history</a>
+    {#if folders.length > 1}
+      <select
+        aria-label="Folder"
+        value={route.scope}
+        onchange={(e) => (location.hash = href({ scope: e.currentTarget.value, dir: '', ...closed() }))}
+      >
+        <option value="">All folders</option>
+        {#each folders as f (f.name)}<option value={f.name}>{f.name}</option>{/each}
+      </select>
+    {/if}
+    <input type="search" placeholder="Search file names" aria-label="Search file names" value={route.q} oninput={search} />
+    <button onclick={rescan} disabled={status.info?.scanning}>{status.info?.scanning ? 'Scanning…' : 'Rescan'}</button>
+    {#if status.info?.scanned}
+      <span class="scanned">Scanned {day(status.info.scanned)} at {time(status.info.scanned)}</span>
+    {/if}
+  </div>
+
+  {#if problems.length}
+    <ul class="problems" role="alert">
+      {#each problems as problem, i (i)}<li>{problem}</li>{/each}
+    </ul>
+  {/if}
+
+  <div class="panes">
+    <section class="list" aria-label="Files">
+      {#if route.q.trim()}
+        <Search q={route.q.trim()} scope={route.scope} />
+      {:else}
+        <nav class="tabs" aria-label="Lists">
+          {#each TABS as [tab, label] (tab)}
+            <a href={href({ tab, dir: '' })} aria-current={route.tab === tab ? 'page' : undefined}>{label}</a>
+          {/each}
+        </nav>
+        {#if route.tab === 'files'}
+          <Files scope={route.scope} dir={route.dir} />
+        {:else}
+          {#key `${route.tab}\n${route.scope}`}
+            <Recent scope={route.scope} deleted={route.tab === 'deleted'} />
+          {/key}
+        {/if}
+      {/if}
+    </section>
+
+    <main>
+      {#if route.path}
+        <!-- A new file starts empty instead of showing the previous file's versions. -->
+        {#key `${route.folder}\n${route.path}`}
+          <History folder={route.folder} path={route.path} />
+        {/key}
+      {:else}
+        <p class="notice">Select a file to see its history.</p>
+      {/if}
+    </main>
+  </div>
+</div>
