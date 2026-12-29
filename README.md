@@ -5,8 +5,7 @@ It shows what changed and when, like a source control history.
 
 ![A file's versions on the left and the change between two of them on the right](.github/screenshot.png)
 
-> **Status:** early, but usable. Images and PDFs cannot be compared yet, only downloaded. There is no
-> published image yet, so you build it yourself.
+> **Status:** early, but usable. Images and PDFs cannot be compared yet, only downloaded.
 
 Not affiliated with the Syncthing project.
 
@@ -33,8 +32,6 @@ make run
 On your own data. The commands use `docker`, but nothing here depends on it: with Podman, write `podman` instead.
 
 ```sh
-docker build -f Containerfile -t syncthing-history .
-
 docker run -d --name syncthing-history \
   --read-only --cap-drop ALL \
   --user 1000:1000 \
@@ -42,10 +39,10 @@ docker run -d --name syncthing-history \
   -e TZ=Europe/Berlin \
   -v /srv/syncthing:/data:ro \
   -p 127.0.0.1:8080:8080 \
-  syncthing-history
+  ghcr.io/romnovi/syncthing-history
 ```
 
-[compose.yaml](compose.yaml) does the same for Compose, and adds a health check.
+[compose.yaml](compose.yaml) does the same for Compose, but builds the image from source. It also adds a health check.
 
 Four things to get right:
 

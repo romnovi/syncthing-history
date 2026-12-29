@@ -1,5 +1,6 @@
 # Publishes ghcr.io/<owner>/<repo> for a version tag:
 #   git tag v0.1.0 && git push origin v0.1.0
+# It runs no tests, so tag a commit that has passed CI.
 name: Release
 
 on:
@@ -10,11 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    uses: ./.github/workflows/ci.yml
-
   image:
-    needs: checks
     # Builds each platform on its own native runner and joins them into one image.
     uses: docker/github-builder/.github/workflows/build.yml@v1
     permissions:
