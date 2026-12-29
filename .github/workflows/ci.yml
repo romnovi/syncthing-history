@@ -4,10 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Notices when a new Syncthing release changes how versions are stored.
-  schedule:
-    - cron: '17 5 * * 1'
-  workflow_dispatch:
 
 permissions:
   contents: read
