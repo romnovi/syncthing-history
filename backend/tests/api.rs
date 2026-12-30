@@ -133,6 +133,7 @@ async fn discovers_folders_and_reports_problems() {
         .file("live/b.txt", "x", 1)
         .file("elsewhere/b~20260101-000000.txt", "x", 1);
     let body = ok(&f.app(&[]), "/api/status").await;
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(column(&body["folders"], "name"), ["deep/two", "one"]);
     assert_eq!(column(&body["folders"], "versions"), [0, 1]);
 

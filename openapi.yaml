@@ -305,8 +305,9 @@ components:
 
     Status:
       type: object
-      required: [folders, problems, scanning, scanned, scan, time_zone]
+      required: [version, folders, problems, scanning, scanned, scan, time_zone]
       properties:
+        version: { type: string, description: The version of this server., examples: [1.2.3] }
         folders:
           type: array
           items: { $ref: '#/components/schemas/FolderInfo' }

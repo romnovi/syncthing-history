@@ -60,7 +60,10 @@
 
 <div class={['app', { reading: route.path }]}>
   <div class="top">
-    <a class="brand" href="#tab=history">Syncthing history</a>
+    <div class="title">
+      <a class="brand" href="#tab=history">Syncthing history</a>
+      {#if status.info}<span class="version">v{status.info.version}</span>{/if}
+    </div>
     {#if folders.length > 1}
       <select
         aria-label="Folder"

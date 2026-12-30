@@ -45,6 +45,8 @@ export interface FolderInfo {
 }
 
 export interface Status {
+  /** The version of this server. */
+  version: string;
   folders: FolderInfo[];
   /** Messages for the user about the setup. */
   problems: string[];

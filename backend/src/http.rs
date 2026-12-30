@@ -178,6 +178,8 @@ fn folder_filter(snapshot: &Snapshot, name: Option<&str>) -> Result<Option<usize
 
 #[derive(Serialize)]
 struct Status {
+    /// Of this program, not of a file.
+    version: &'static str,
     folders: Vec<FolderInfo>,
     problems: Vec<String>,
     scanning: bool,
@@ -212,6 +214,7 @@ async fn status(State(store): State<App>) -> Json<Status> {
         error: f.error.clone(),
     };
     Json(Status {
+        version: env!("CARGO_PKG_VERSION"),
         folders: snapshot.folders.iter().map(info).collect(),
         problems: snapshot.problems.clone(),
         scanning,

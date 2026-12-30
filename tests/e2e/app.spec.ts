@@ -54,6 +54,10 @@ test('recent changes lead to the history of a file', async ({ page, isMobile }) 
   await expect(first).toBeVisible();
 });
 
+test('the version is shown at the top', async ({ page }) => {
+  await expect(page.getByText(/^v\d+\.\d+\.\d+$/)).toBeVisible();
+});
+
 test('files can be browsed by directory', async ({ page }) => {
   await page.getByRole('link', { name: 'Files', exact: true }).click();
   await list(page).getByRole('link', { name: /^work\/Projects/ }).click();
