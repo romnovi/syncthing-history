@@ -33,6 +33,10 @@ services:
       SCAN_DIRS: /data
       # Must be the time zone Syncthing runs in.
       TZ: ${TZ:-UTC}
+      # Shows conflicts with the names of your devices. The key is in Syncthing under Actions > Settings.
+      # Put SYNCTHING_API_KEY=... into a file named .env next to this one. Without a key nothing is asked.
+      SYNCTHING_URL: ${SYNCTHING_URL:-http://syncthing:8384}
+      SYNCTHING_API_KEY: ${SYNCTHING_API_KEY:-}
       # Needed to open the page by name instead of by IP address.
       # ALLOWED_HOSTS: nas.local
     volumes:

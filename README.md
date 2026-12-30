@@ -22,8 +22,12 @@ Not affiliated with the Syncthing project.
 - Shows a file's versions: when each was written, and how its size changed.
 - Compares any two versions of a text file, unified or side by side, with the changed words marked.
 - Shows the text of a deleted file, and downloads any version.
+- Lists the conflicts, which are files that were changed on two devices at once, and compares the copy that Syncthing
+  kept with the current file. It says whose change won. Whose change is in the copy is not known, as Syncthing does not
+  record it.
 
-There is no database, no login and nothing is ever written. To restore a file, use Syncthing's own UI.
+There is no database, no login and nothing is ever written. To restore a file, use Syncthing's own UI. To resolve a
+conflict, take over what you need from the copy and delete it on any device.
 
 ## Run it
 
@@ -83,6 +87,8 @@ Four things to get right:
 | `INDEX_TTL` | `60` | Seconds before opening the page triggers a new scan, at least 1 |
 | `MAX_DIFF_BYTES` | `2097152` | Of larger files only the first part is compared, up to this size. "Compare all" uses up to ten times as much. Larger files are not searched |
 | `ALLOWED_HOSTS` | none | Host names the page may be opened with, comma separated. `*` allows any |
+| `SYNCTHING_API_KEY` | none | Lets the viewer ask Syncthing for the names of your devices. See below |
+| `SYNCTHING_URL` | none | Where Syncthing's own page is, such as `http://syncthing:8384`. Needed with a key. `https` is not supported |
 
 Forms of a `SCAN_DIRS` entry:
 
@@ -92,6 +98,19 @@ Notes=/data/notes                  the same, with a display name
 Notes=/data/notes|/versions/notes  versions kept in a separate directory
 ```
 
+### Names of devices
+
+A conflict copy has only the start of a device's ID in its name. To see "Laptop" instead of "device ABCDEFG", give the
+viewer Syncthing's API key, which is in Syncthing under **Actions → Settings**. With [compose.yaml](compose.yaml), put it
+into a file named `.env` next to it and start the viewer again:
+
+```
+SYNCTHING_API_KEY=your-key
+```
+
+The viewer only ever sends `GET /rest/config/devices`, and only if there are conflicts. Syncthing has no key with fewer
+rights, though: whoever has it can change all of Syncthing's settings. Without it, everything else works the same.
+
 ## What the history cannot show
 
 - Syncthing saves a version only when a change arrives **from another device**. Edits made on the machine itself are
@@ -100,6 +119,9 @@ Notes=/data/notes|/versions/notes  versions kept in a separate directory
 - The time a file was added is when it arrived on this machine. If the file system does not keep that, it is the time
   the file was written.
 - A renamed or moved file looks like one deleted and one added file.
+- When a file is changed on two devices at once, Syncthing keeps the change that lost only as a conflict copy, not in
+  `.stversions`. It keeps ten copies per file, or none if the folder's `maxConflicts` is 0. Copies are not listed if
+  `.stignore` has a pattern for them, such as `*.sync-conflict-*`.
 
 ## Development
 

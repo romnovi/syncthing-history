@@ -66,7 +66,7 @@ async function startNode(name) {
   const id = await until(`${name} to start`, async () => (await api('system/status')).myID);
   // Files are written inside the container, as the user Syncthing runs as.
   const sh = (script) => tool('exec', '--user', '1000:1000', container, 'sh', '-ec', script);
-  return { container, api, id, sh };
+  return { name, container, api, id, sh };
 }
 
 async function main() {
@@ -79,7 +79,7 @@ async function main() {
       await node.api('config/options', 'PATCH', {
         globalAnnounceEnabled: false, localAnnounceEnabled: false, relaysEnabled: false, natEnabled: false, urAccepted: -1,
       });
-      await node.api('config/devices', 'POST', { deviceID: peer.id, addresses: [`tcp://${peer.container}:22000`] });
+      await node.api('config/devices', 'POST', { deviceID: peer.id, name: `The ${peer.name}`, addresses: [`tcp://${peer.container}:22000`] });
       for (const [id, versioning] of Object.entries(TYPES)) {
         node.sh(`mkdir -p /var/syncthing/data/${id}`);
         await node.api('config/folders', 'POST', {
@@ -115,6 +115,7 @@ async function main() {
   const viewer = `${run}-viewer`;
   tool(
     ...['run', '--detach', '--name', viewer, '--read-only', '--cap-drop=ALL', '--user=1000:1000', '--env', `TZ=${TZ}`],
+    ...['--network', run, '--env', `SYNCTHING_URL=http://${target.container}:8384`, '--env', `SYNCTHING_API_KEY=${KEY}`],
     ...['--env', 'SCAN_DIRS=/st/data', '--volume', `${target.container}:/st:ro`, '--publish', '127.0.0.1::8080', VIEWER],
   );
   const base = url(viewer, '8080');
@@ -170,6 +171,41 @@ async function main() {
     assert.ok(arrival.added >= started && arrival.added <= info.scanned, `${id}: arrived at ${arrival.added}`);
     console.log(`ok ${id}: ${names.length} files, ${versions} versions`);
   }
+
+  // Both nodes change the same files while they are apart. The older change, of the
+  // target, loses. One file is deleted on the source instead.
+  const folder = 'simple';
+  const both = names.filter((n) => n !== 'Makefile').concat('LICENSE');
+  const change = (node, content, date) =>
+    node.sh(`cd /var/syncthing/data/${folder}; ${both.map((n) => `echo ${content} > '${n}'; touch -d '${date}' '${n}'`).join('; ')}`);
+  await source.api('system/pause', 'POST');
+  change(source, 'theirs', '2026-01-02 10:00:00');
+  source.sh(`rm '/var/syncthing/data/${folder}/${added}'`);
+  change(target, 'ours', '2026-01-01 10:00:00');
+  target.sh(`cd /var/syncthing/data/${folder}; echo ours > '${added}'; touch -d '2026-01-01 10:00:00' '${added}'`);
+  await Promise.all([source, target].map((node) => node.api(`db/scan?folder=${folder}`, 'POST')));
+  await source.api('system/resume', 'POST');
+  const conflicts = both.concat(added);
+  const listed = await until('the conflicts', async () => {
+    await fetch(`${base}/api/scans`, { method: 'POST' });
+    const found = (await get(`conflicts?folder=${folder}`)).conflicts;
+    return found.length === conflicts.length && found;
+  });
+  assert.deepEqual(listed.map((c) => c.path).sort(), [...conflicts].sort());
+  for (const { path, version, state, winner } of listed) {
+    // The device in the name of the copy is not the one that wrote it. Syncthing knows what it is called.
+    assert.deepEqual(winner, { id: source.id.slice(0, 7), name: 'The source' }, path);
+    const query = new URLSearchParams({ folder, path });
+    assert.equal(state, path === added ? 'deleted' : 'live', path);
+    const file = await get(`versions?${query}`);
+    assert.deepEqual(file.conflicts.map((c) => [c.id, c.written, c.size]), [[version, Date.UTC(2026, 0, 1, 9) / 1000, 5]], path);
+    assert.deepEqual((await get(`text?${query}&version=${version}`)).text, ['ours'], path);
+    if (state === 'deleted') continue;
+    const diff = await get(`diff?${query}&from=live&to=${version}`);
+    assert.deepEqual(diff.hunks[0].rows, [['-', 'theirs'], ['+', 'ours']], path);
+  }
+  assert.deepEqual((await get('status')).problems, []);
+  console.log(`ok conflicts: ${listed.length} files`);
 }
 
 try {

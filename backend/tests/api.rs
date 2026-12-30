@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, UNIX_EPOCH},
 };
 mod openapi;
@@ -38,7 +41,7 @@ impl Fixture {
         self
     }
 
-    fn app(&self, extra: &[(&str, &str)]) -> Router {
+    fn store(&self, extra: &[(&str, &str)]) -> Arc<Store> {
         let dir = self.0.to_str().unwrap().to_owned();
         let config = Config::from_env(&|key| match extra.iter().find(|(k, _)| *k == key) {
             Some((_, v)) => Some(v.replace("$DIR", &dir)),
@@ -46,7 +49,11 @@ impl Fixture {
             None if key == "TZ" => Some("UTC".into()),
             None => None,
         });
-        let store = Store::new(config.unwrap());
+        Store::new(config.unwrap())
+    }
+
+    fn app(&self, extra: &[(&str, &str)]) -> Router {
+        let store = self.store(extra);
         store.start_scan(true).unwrap().run();
         http::router(store)
     }
@@ -102,8 +109,231 @@ async fn history_joins_versions_and_live_file() {
                 {"id": "19700101-020000", "replaced": 7200, "written": 2000, "size": 4},
                 {"id": "19700101-010000", "replaced": 3600, "written": 1000, "size": 3},
             ],
+            "conflicts": [], "conflict_of": null,
         })
     );
+}
+
+#[tokio::test]
+async fn conflict_copies_belong_to_their_file() {
+    let f = Fixture::new();
+    f.file("n/sub/a.md", "same\nours\n", 3000)
+        .file("n/sub/a.sync-conflict-20260101-000000-AAAAAAA.md", "same\nolder\n", 1000)
+        .file("n/sub/a.sync-conflict-20260102-000000-BBBBBBB.md", "same\ntheirs\n", 2000)
+        .file("n/.stversions/sub/a~20260101-000000.md", "same\n", 1)
+        // Resolved: this copy was deleted.
+        .file("n/.stversions/sub/a.sync-conflict-20260103-000000-CCCCCCC~20260104-000000.md", "x", 1)
+        // Here a deletion won, and only the copy is left.
+        .file("n/gone.sync-conflict-20260101-000000-AAAAAAA", "last words\n", 1000)
+        .file("other/b.md", "x", 1)
+        .file("other/.stfolder/marker", "", 1);
+    let app = f.app(&[]);
+    let (first, second) = ("conflict-20260101-000000-AAAAAAA", "conflict-20260102-000000-BBBBBBB");
+
+    let folders = &ok(&app, "/api/status").await["folders"];
+    assert_eq!(
+        (column(folders, "name"), column(folders, "conflicts")),
+        (vec![&json!("n"), &json!("other")], vec![&json!(3), &json!(0)])
+    );
+
+    let body = ok(&app, "/api/conflicts").await;
+    let mut listed: Vec<_> =
+        body["conflicts"].as_array().unwrap().iter().map(|c| (&c["path"], &c["version"], &c["state"])).collect();
+    listed.sort_by_key(|(path, version, _)| (path.as_str(), version.as_str()));
+    let (a, gone, live, deleted) = (json!("sub/a.md"), json!("gone"), json!("live"), json!("deleted"));
+    let (one, two) = (json!(first), json!(second));
+    assert_eq!(listed, [(&gone, &one, &deleted), (&a, &one, &live), (&a, &two, &live)]);
+    assert_eq!(body["truncated"], false);
+    assert_eq!(ok(&app, "/api/conflicts?folder=other").await["conflicts"], json!([]));
+    assert_eq!(get(&app, "/api/conflicts?folder=nope").await.0, StatusCode::NOT_FOUND);
+
+    let file = ok(&app, "/api/versions?folder=n&path=sub/a.md").await;
+    let winner = |id: &str| json!({"id": id, "name": null});
+    assert_eq!(
+        file["conflicts"],
+        json!([
+            {"id": second, "name": "a.sync-conflict-20260102-000000-BBBBBBB.md", "written": 2000, "size": 12, "winner": winner("BBBBBBB")},
+            {"id": first, "name": "a.sync-conflict-20260101-000000-AAAAAAA.md", "written": 1000, "size": 11, "winner": winner("AAAAAAA")},
+        ])
+    );
+    for conflict in body["conflicts"].as_array().unwrap() {
+        assert_eq!(&conflict["winner"], &winner(if conflict["version"] == second { "BBBBBBB" } else { "AAAAAAA" }));
+    }
+    assert_eq!((&file["conflict_of"], file["versions"].as_array().unwrap().len()), (&Value::Null, 1));
+    let copy = ok(&app, "/api/versions?folder=n&path=sub/a.sync-conflict-20260102-000000-BBBBBBB.md").await;
+    assert_eq!(
+        (&copy["conflict_of"], &copy["conflicts"]),
+        (&json!({"path": "sub/a.md", "version": second}), &json!([]))
+    );
+
+    // The copies are compared like versions, with the file and with each other.
+    let diff = ok(&app, &format!("/api/diff?folder=n&path=sub/a.md&from=live&to={second}")).await;
+    assert_eq!(diff["hunks"][0]["rows"], json!([[" ", "same"], ["-", "ours"], ["+", "theirs"]]));
+    let diff = ok(&app, &format!("/api/diff?folder=n&path=sub/a.md&from={first}&to={second}")).await;
+    assert_eq!(diff["hunks"][0]["rows"], json!([[" ", "same"], ["-", "older"], ["+", "theirs"]]));
+    assert_eq!(
+        get(&app, "/api/text?folder=n&path=sub/a.md&version=conflict-20260103-000000-CCCCCCC").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let file = ok(&app, "/api/versions?folder=n&path=gone").await;
+    assert_eq!(
+        (&file["state"], &file["added"], &file["live"], &file["versions"]),
+        (&deleted, &Value::Null, &Value::Null, &json!([]))
+    );
+    assert_eq!(file["conflicts"][0]["id"], first);
+    let text = ok(&app, &format!("/api/text?folder=n&path=gone&version={first}")).await;
+    assert_eq!(text["text"], json!(["last words"]));
+    let request = Request::get(format!("/api/content?folder=n&path=gone&version={first}")).body(Body::empty()).unwrap();
+    let name =
+        app.clone().oneshot(request).await.unwrap().headers()["content-disposition"].to_str().unwrap().to_owned();
+    assert!(name.ends_with("gone.sync-conflict-20260101-000000-AAAAAAA"), "{name}");
+
+    let changes = ok(&app, "/api/changes?folder=n").await;
+    let of_kind = |kind: &str| {
+        changes["items"].as_array().unwrap().iter().filter(|i| i["kind"] == kind).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!((of_kind("conflict").len(), of_kind("added").len()), (3, 0));
+    assert!(of_kind("conflict").iter().any(|i| i["path"] == "gone" && i["to"] == first && i["from"] == Value::Null));
+
+    // One is resolved, before the next scan has seen it.
+    fs::remove_file(f.0.join("n/sub/a.sync-conflict-20260101-000000-AAAAAAA.md")).unwrap();
+    assert_eq!(ok(&app, "/api/conflicts").await["conflicts"].as_array().unwrap().len(), 2);
+    let file = ok(&app, "/api/versions?folder=n&path=sub/a.md").await;
+    assert_eq!(column(&file["conflicts"], "id"), [second]);
+}
+
+/// Answers one request, and returns it.
+fn answer(listener: &std::net::TcpListener, answer: &str) -> String {
+    use std::io::{Read, Write};
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        request.push(byte[0]);
+    }
+    stream.write_all(answer.as_bytes()).unwrap();
+    String::from_utf8(request).unwrap()
+}
+
+/// Gives one answer after the other, and returns what was asked.
+fn fake_syncthing(answers: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (url, std::thread::spawn(move || answers.into_iter().map(|a| answer(&listener, a)).collect()))
+}
+
+#[tokio::test]
+async fn syncthing_knows_the_names_of_devices() {
+    let f = Fixture::new();
+    f.file("n/.stfolder/marker", "", 1);
+    for device in ["AAAAAAA", "BBBBBBB", "CCCCCCC", "DDDDDDD"] {
+        f.file(&format!("n/{device}.sync-conflict-20260101-000000-{device}"), "x", 1);
+    }
+    let (url, syncthing) = fake_syncthing(vec![
+        "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n\
+        [{\"deviceID\": \"AAAAAAA-2222222\", \"name\": \"Phone\", \"paused\": false}, \
+         {\"deviceID\": \"BBBBBBB-2222222\", \"name\": \"nas\"}, {\"deviceID\": \"CCCCCCC-2222222\", \"name\": \"\"}]",
+        "HTTP/1.0 403 Forbidden\r\n\r\n",
+    ]);
+    let app = f.app(&[("SYNCTHING_URL", &url), ("SYNCTHING_API_KEY", "secret")]);
+    let names = async || {
+        let conflicts = ok(&app, "/api/conflicts").await;
+        let name = |c: &Value| (c["path"].as_str().unwrap().to_owned(), c["winner"]["name"].clone());
+        conflicts["conflicts"].as_array().unwrap().iter().map(name).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let expected =
+        [("AAAAAAA", json!("Phone")), ("BBBBBBB", json!("nas")), ("CCCCCCC", Value::Null), ("DDDDDDD", Value::Null)];
+    let expected = expected.map(|(device, name)| (device.to_owned(), name)).into();
+    assert_eq!(names().await, expected);
+    assert_eq!(ok(&app, "/api/status").await["problems"], json!([]));
+
+    // Once it no longer answers, the names from before are kept, and the problem is shown.
+    send(&app, "post", "/api/scans").await;
+    let status = scanned(&app).await;
+    let problems = status["problems"].to_string();
+    assert!(problems.contains("SYNCTHING_API_KEY") && !problems.contains("secret"), "{problems}");
+    assert_eq!(names().await, expected);
+    for request in syncthing.join().unwrap() {
+        assert!(request.starts_with("GET /rest/config/devices HTTP/1.0\r\n"), "{request}");
+        assert!(request.contains("\r\nX-API-Key: secret\r\n"), "{request}");
+    }
+}
+
+async fn scanned(app: &Router) -> Value {
+    loop {
+        let status = ok(app, "/api/status").await;
+        if status["scanning"] == false {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn files_are_shown_while_syncthing_starts() {
+    let f = Fixture::new();
+    f.file("n/.stfolder/marker", "", 1).file("n/a.sync-conflict-20260101-000000-AAAAAAA.md", "x", 1);
+    // Closes the first connection without an answer. The next one waits for `ready`.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (ready, wait) = std::sync::mpsc::channel::<()>();
+    let syncthing = std::thread::spawn(move || {
+        drop(listener.accept().unwrap());
+        wait.recv().unwrap();
+        answer(&listener, "HTTP/1.0 200 OK\r\n\r\n[{\"deviceID\": \"AAAAAAA-2222222\", \"name\": \"Phone\"}]")
+    });
+    let store = f.store(&[("SYNCTHING_URL", &url), ("SYNCTHING_API_KEY", "secret")]);
+    let scan = store.start_scan(true).unwrap();
+    let scan = std::thread::spawn(move || scan.run());
+    let app = http::router(store);
+    let status = loop {
+        let status = ok(&app, "/api/status").await;
+        if !status["scanned"].is_null() {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!((&status["scanning"], &status["problems"]), (&json!(true), &json!([])));
+    let name = async || ok(&app, "/api/conflicts").await["conflicts"][0]["winner"]["name"].clone();
+    assert_eq!(name().await, Value::Null);
+
+    ready.send(()).unwrap();
+    // The page loads its lists again when this number changes.
+    assert_ne!(scanned(&app).await["scan"], status["scan"]);
+    assert_eq!(name().await, "Phone");
+    syncthing.join().unwrap();
+    scan.join().unwrap();
+}
+
+#[tokio::test]
+async fn syncthing_is_not_asked_without_a_conflict() {
+    let f = Fixture::new();
+    f.file("n/.stfolder/marker", "", 1).file("n/a.md", "x", 1);
+    // Nothing listens there, so asking would be reported as a problem.
+    let app = f.app(&[("SYNCTHING_URL", "http://127.0.0.1:1"), ("SYNCTHING_API_KEY", "secret")]);
+    assert_eq!(ok(&app, "/api/status").await["problems"], json!([]));
+    f.file("n/a.sync-conflict-20260101-000000-AAAAAAA.md", "x", 1);
+    let (url, _syncthing) = fake_syncthing(vec!["HTTP/1.0 403 Forbidden\r\n\r\n"]);
+    let app = f.app(&[("SYNCTHING_URL", &url), ("SYNCTHING_API_KEY", "secret")]);
+    assert_eq!(ok(&app, "/api/status").await["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(ok(&app, "/api/conflicts").await["conflicts"][0]["winner"], json!({"id": "AAAAAAA", "name": null}));
+}
+
+#[tokio::test]
+async fn conflict_copies_never_lead_out_of_the_folder() {
+    let f = Fixture::new();
+    f.file("secret/key.txt", "x", 1).file("n/a.md", "x", 1).file("n/.stfolder/marker", "", 1);
+    let link = f.0.join("n/key.sync-conflict-20260101-000000-AAAAAAA.txt");
+    std::os::unix::fs::symlink(f.0.join("secret/key.txt"), link).unwrap();
+    f.file("secret/b.sync-conflict-20260101-000000-AAAAAAA.md", "x", 1);
+    let app = f.app(&[]);
+    assert_eq!(ok(&app, "/api/conflicts").await["conflicts"], json!([]));
+    for path in ["key.txt", "../secret/b.md", "x/../../secret/b.md", ""] {
+        let uri = format!("/api/content?folder=n&path={path}&version=conflict-20260101-000000-AAAAAAA");
+        assert_eq!(get(&app, &uri).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
 }
 
 #[tokio::test]

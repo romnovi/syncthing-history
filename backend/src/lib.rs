@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod config;
+pub mod conflicts;
 pub mod content;
 pub mod diff;
 pub mod files;
@@ -9,5 +10,6 @@ pub mod index;
 pub mod query;
 pub mod scan;
 pub mod store;
+pub mod syncthing;
 pub mod text;
 pub mod versions;

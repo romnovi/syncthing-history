@@ -65,6 +65,21 @@ history('Notes', 'Recipes/Crème brûlée.md', [
   [5 * HOUR, 'Cream, eggs, sugar, vanilla.\n'],
 ]);
 history('Notes', 'Books to read.md', [[2 * HOUR, '# Books\n\n- The Left Hand of Darkness\n']]);
+
+/** What another device wrote at the same time, before the change of the device `winner` won. */
+function conflict(folder, path, ago, winner, content) {
+  const name = tagged(path, now - ago).replace(/~(\d{8}-\d{6})/, `.sync-conflict-$1-${winner}`);
+  write(`${folder}/${name}`, content, now - ago);
+}
+const trip = (...lines) => `# Lisbon\n\n${lines.map((l) => `- ${l}`).join('\n')}\n`;
+history('Notes', 'Trip to Lisbon.md', [
+  [8 * DAY, trip('Flight on Friday', 'Book a hotel')],
+  [2 * DAY, trip('Flight on Friday, 9:40', 'Hotel in Alfama, two nights', 'Tram 28')],
+]);
+conflict('Notes', 'Trip to Lisbon.md', 2 * DAY + 20 * MINUTE, 'ABCDEFG', trip('Flight on Friday', 'Hotel in Alfama, three nights', 'Bring the camera'));
+// Deleted on one device while it was changed on another.
+conflict('Notes', 'Recipes/Pancakes.txt', 3 * DAY, 'HIJKLMN', 'Flour, milk, a pinch of salt.\n');
+
 history('Notes', 'Old idea.txt', [[40 * DAY, 'Maybe later.\n']], 4 * HOUR);
 
 const circle = (r, color) =>

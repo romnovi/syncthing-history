@@ -67,6 +67,24 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /conflicts:
+    get:
+      operationId: listConflicts
+      summary: Conflict copies, latest first
+      description: |
+        When a file was changed on two devices at once, Syncthing keeps the change
+        that lost as a copy next to the file.
+      parameters:
+        - $ref: '#/components/parameters/FolderFilter'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConflictList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /directory:
     get:
       operationId: getDirectory
@@ -295,8 +313,9 @@ components:
       type: string
       description: |
         `live` for the current file, `trash` for a version kept by trash can
-        versioning, otherwise the time in the name of the version.
-      examples: [live, trash, 20260131-184500]
+        versioning, `conflict-` and a part of its name for a conflict copy,
+        otherwise the time in the name of the version.
+      examples: [live, trash, 20260131-184500, conflict-20260131-184500-ABCDEFG]
 
     FileState:
       type: string
@@ -321,16 +340,17 @@ components:
           description: When the last scan finished. Null before the first one.
         scan:
           type: integer
-          description: Changes whenever there is a new index.
+          description: Changes whenever there is a new index, or new names of devices.
         time_zone: { type: string }
 
     FolderInfo:
       type: object
-      required: [name, files, versions, bytes, skipped, error]
+      required: [name, files, versions, conflicts, bytes, skipped, error]
       properties:
         name: { type: string }
         files: { type: integer, description: 'Current files, and deleted ones that have saved versions.' }
         versions: { type: integer }
+        conflicts: { type: integer, description: Conflict copies that existed at the last scan. }
         bytes: { type: integer, description: Total size of all versions. }
         skipped: { type: integer, description: Entries that could not be read. }
         error: { type: [string, 'null'] }
@@ -367,15 +387,56 @@ components:
         path: { type: string }
         kind:
           type: string
-          enum: [added, changed, deleted, unknown]
-          description: Only files without saved versions are known to be `added`.
+          enum: [added, changed, deleted, conflict, unknown]
+          description: |
+            Only files without saved versions are known to be `added`. For a
+            `conflict`, `path` is the file that it is about, and not the new copy.
         time: { type: integer }
         from:
           type: [string, 'null']
-          description: Id of the version that was replaced or deleted. Null if the file was added.
+          description: Id of the version that was replaced or deleted. Null if the file was added, and for a conflict.
         to:
           type: [string, 'null']
-          description: Id of the version that came after it. Null if the file was deleted.
+          description: Id of the version that came after it, or of the conflict copy. Null if the file was deleted.
+
+    ConflictList:
+      type: object
+      required: [conflicts, truncated]
+      properties:
+        conflicts:
+          type: array
+          items: { $ref: '#/components/schemas/Conflict' }
+        truncated: { type: boolean, description: True if there are more. }
+
+    Conflict:
+      type: object
+      required: [folder, path, version, changed, state, winner]
+      properties:
+        folder: { type: string }
+        path: { type: string, description: 'The file that the conflict is about, not the copy.' }
+        version:
+          description: The copy.
+          $ref: '#/components/schemas/VersionId'
+        changed: { type: integer, description: When the copy arrived or was last changed. }
+        state:
+          description: Of the file itself. It can be deleted, as a deletion can win a conflict too.
+          $ref: '#/components/schemas/FileState'
+        winner: { $ref: '#/components/schemas/Winner' }
+
+    Winner:
+      description: |
+        The device whose change won. Syncthing does not record whose change is in the
+        copy. Null if the name of the copy does not say it.
+      oneOf:
+        - { $ref: '#/components/schemas/Device' }
+        - { type: 'null' }
+
+    Device:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, description: The first seven characters of its ID., examples: [ABCDEFG] }
+        name: { type: [string, 'null'], description: From Syncthing. Null if it may not be asked or does not know it. }
 
     Directory:
       type: object
@@ -447,14 +508,14 @@ components:
 
     FileVersions:
       type: object
-      required: [folder, path, state, added, live, versions]
+      required: [folder, path, state, added, live, versions, conflicts, conflict_of]
       properties:
         folder: { type: string }
         path: { type: string }
         state: { $ref: '#/components/schemas/FileState' }
         added:
           type: [integer, 'null']
-          description: When the file arrived. Null if it has saved versions.
+          description: When the file arrived. Null if it has saved versions, or if only conflict copies of it are left.
         live:
           description: The current file. Null if it was deleted or cannot be read.
           oneOf:
@@ -464,6 +525,34 @@ components:
           type: array
           description: Newest first.
           items: { $ref: '#/components/schemas/VersionInfo' }
+        conflicts:
+          type: array
+          description: Its conflict copies, the one with the latest content first.
+          items: { $ref: '#/components/schemas/ConflictInfo' }
+        conflict_of:
+          description: Set if this file is a conflict copy itself.
+          oneOf:
+            - { $ref: '#/components/schemas/ConflictOf' }
+            - { type: 'null' }
+
+    ConflictInfo:
+      type: object
+      required: [id, name, written, size, winner]
+      properties:
+        id: { $ref: '#/components/schemas/VersionId' }
+        name: { type: string, description: The name that the copy has on disk. }
+        written: { type: integer }
+        size: { type: integer }
+        winner: { $ref: '#/components/schemas/Winner' }
+
+    ConflictOf:
+      type: object
+      required: [path, version]
+      properties:
+        path: { type: string, description: The file that it is a copy of. }
+        version:
+          description: The id of the copy among the versions of that file.
+          $ref: '#/components/schemas/VersionId'
 
     LiveInfo:
       type: object

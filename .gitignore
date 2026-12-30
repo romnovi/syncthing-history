@@ -4,5 +4,6 @@ dist/
 test-results/
 /sample/
 /syncthing/
+/.env
 /demo/recording.json
 .DS_Store

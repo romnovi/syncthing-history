@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { getDownloadContentUrl, listVersions, startScan } from './client';
-import { byPeriod, bytes, count, day, mark, period, splitPath } from './format';
+import { byPeriod, bytes, count, day, mark, period, splitPath, winnerOf } from './format';
 import { formatRoute, parseRoute } from './route';
 
 test('bytes', () => {
@@ -67,6 +67,12 @@ test('mark', () => {
   expect(mark('no search', ' ')).toEqual(['no search']);
 });
 
+test('winnerOf', () => {
+  expect(winnerOf({ id: 'ABCDEFG', name: 'Laptop' })).toBe('The change from Laptop won');
+  expect(winnerOf({ id: 'ABCDEFG', name: null })).toBe('The change from device ABCDEFG won');
+  expect(winnerOf(null)).toBe('The change from one device won');
+});
+
 test('splitPath', () => {
   expect(splitPath('a/b/c.md')).toEqual(['a/b/', 'c.md']);
   expect(splitPath('c.md')).toEqual(['', 'c.md']);
@@ -78,6 +84,7 @@ test('routes survive a round trip', () => {
   expect(parseRoute(formatRoute(route))).toEqual(route);
   expect(formatRoute(parseRoute(''))).toBe('#');
   expect(parseRoute('#tab=nonsense').tab).toBe('history');
+  expect(parseRoute('#tab=conflicts').tab).toBe('conflicts');
   // As saved when the files were the start page.
   expect(parseRoute('#scope=Notes&dir=Recipes').tab).toBe('files');
 });

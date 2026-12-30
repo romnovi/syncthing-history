@@ -95,16 +95,82 @@ test('new files are listed as added', async ({ page, isMobile }) => {
 test('the page starts with the history, grouped by time', async ({ page }) => {
   await page.goto(process.env.BASE_URL!);
   const tabs = page.getByRole('navigation', { name: 'Lists' }).getByRole('link');
-  await expect(tabs).toHaveText(['History', 'Files']);
+  await expect(tabs).toHaveText(['History', 'Files', 'Conflicts 2']);
   await expect(tabs.first()).toHaveAttribute('aria-current', 'page');
   const periods = list(page).getByRole('heading');
   await expect(periods.first()).toHaveText('today');
   await expect(periods.last()).toHaveText(/^(last week|this month|[A-Z][a-z]+( \d{4})?)$/);
-  await tabs.last().click();
-  await expect(tabs.last()).toHaveAttribute('aria-current', 'page');
+  await tabs.nth(1).click();
+  await expect(tabs.nth(1)).toHaveAttribute('aria-current', 'page');
   await expect(list(page).getByRole('link', { name: /^Notes/ })).toBeVisible();
   await page.reload();
-  await expect(tabs.last()).toHaveAttribute('aria-current', 'page');
+  await expect(tabs.nth(1)).toHaveAttribute('aria-current', 'page');
+});
+
+/** The demo has names for the devices in the sample data; the server has no Syncthing to ask here. */
+const device = async (page: Page, id: string, name: string) =>
+  (await page.getByRole('link', { name: 'Demo data' }).count()) ? name : `device ${id}`;
+
+test('conflicts are listed and compared with the current file', async ({ page, isMobile }) => {
+  await page.getByRole('link', { name: /^Conflicts/ }).click();
+  await expect(list(page)).toContainText('Two devices changed the same file');
+  const found = list(page).getByRole('link', { name: /Lisbon|Pancakes/ });
+  await expect(found).toHaveCount(2);
+  await expect(found.filter({ hasText: 'Pancakes.txt' })).toContainText(`The change from ${await device(page, 'HIJKLMN', 'Phone')} won`);
+  await found.filter({ hasText: 'Trip to Lisbon.md' }).click();
+  const about = detail(page).getByRole('region', { name: 'About this conflict' });
+  await expect(about.getByRole('term')).toHaveText([/^− Trip to Lisbon\.md$/, /^\+ Trip to Lisbon\.sync-conflict-\d{8}-\d{6}-ABCDEFG\.md$/]);
+  await expect(about.getByRole('definition').first()).toHaveText(`The current file. The change from ${await device(page, 'ABCDEFG', 'Laptop')} won.`);
+  await expect(rows(page).filter({ hasText: 'Bring the camera' })).toHaveText(/\+- Bring the camera/);
+  await expect(rows(page).filter({ hasText: 'Tram 28' })).toHaveText(/−- Tram 28/);
+  await expect(about).toContainText('+ lines are only in the copy');
+  await expect(changes(page).getByRole('combobox')).toHaveValue('live');
+
+  // It can be compared with older versions as well, but it is not one of them.
+  await changes(page).getByRole('combobox').selectOption({ index: 2 });
+  await expect(rows(page).filter({ hasText: 'Tram 28' })).toHaveCount(0);
+  await expect(about).not.toContainText('only in the copy');
+  if (isMobile) await page.getByRole('link', { name: 'All versions' }).click();
+  await expect(detail(page)).toContainText('1 saved version, 1 conflict copy');
+  await expect(detail(page).getByRole('list', { name: 'Conflict copies' }).getByRole('listitem')).toHaveCount(1);
+  await versions(page).filter({ hasText: 'Current file' }).getByRole('link').click();
+  await expect(rows(page).filter({ hasText: 'Tram 28' })).toHaveText(/\+- Tram 28/);
+  await expect(about).toHaveCount(0);
+});
+
+test('a conflict copy is shown when a deletion won', async ({ page, isMobile }) => {
+  await page.getByRole('link', { name: /^Conflicts/ }).click();
+  const found = list(page).getByRole('link', { name: 'Pancakes.txt' });
+  await expect(found).toContainText('deleted');
+  await found.click();
+  await expect(detail(page)).toContainText('Flour, milk, a pinch of salt.');
+  await expect(detail(page)).toContainText(`Deleted. The change from ${await device(page, 'HIJKLMN', 'Phone')} won.`);
+  await expect(detail(page)).toContainText('Only the conflict copy is left');
+  if (isMobile) await page.getByRole('link', { name: 'All versions' }).click();
+  await expect(detail(page)).toContainText('0 saved versions, 1 conflict copy, file deleted');
+});
+
+test('conflicts are marked in the history, and a copy leads to its file', async ({ page, isMobile }) => {
+  await openGroups(page);
+  const found = list(page).getByRole('link', { name: /Trip to Lisbon\.md.*conflict/ });
+  await expect(found).toHaveCount(1);
+  await found.click();
+  await expect(rows(page).filter({ hasText: 'Bring the camera' })).toHaveText(/\+- Bring the camera/);
+  if (isMobile) await page.goto(`${process.env.BASE_URL}/#tab=history`);
+
+  await page.getByRole('searchbox').fill('lisbon sync-conflict');
+  await list(page).getByRole('link', { name: 'sync-conflict' }).click();
+  await expect(detail(page)).toContainText('This is a conflict copy.');
+  await page.getByRole('link', { name: 'Compare it with Trip to Lisbon.md' }).click();
+  await expect(detail(page).getByRole('heading', { name: 'Trip to Lisbon.md' })).toBeVisible();
+  await expect(rows(page).filter({ hasText: 'Tram 28' })).toHaveText(/−- Tram 28/);
+});
+
+test('without conflicts there is no tab for them', async ({ page }) => {
+  await page.getByRole('combobox', { name: 'Folder' }).selectOption('Photos');
+  await expect(page.getByRole('navigation', { name: 'Lists' }).getByRole('link')).toHaveText(['History', 'Files']);
+  await page.goto(`${process.env.BASE_URL}/#tab=conflicts&scope=Photos`);
+  await expect(list(page)).toContainText('No conflicts.');
 });
 
 test('groups of the history open and close', { tag: '@server' }, async ({ page }) => {

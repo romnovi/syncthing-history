@@ -13,9 +13,12 @@ use std::{
     io,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Semaphore;
+
+/// How long the first scan waits for Syncthing to start.
+const STARTUP: Duration = Duration::from_secs(30);
 
 pub struct Folder {
     pub name: String,
@@ -31,11 +34,13 @@ pub struct Folder {
 
 #[derive(Default)]
 pub struct Snapshot {
-    pub folders: Vec<Folder>,
+    pub folders: Arc<Vec<Folder>>,
     pub problems: Vec<String>,
+    /// The first seven characters of the IDs of devices, and their names.
+    pub devices: Vec<(String, String)>,
     /// Unix time the scan finished; `None` before the first one.
     pub scanned: Option<i64>,
-    /// Goes up with every scan.
+    /// Goes up whenever there is something new, so at least once per scan.
     pub number: u64,
 }
 
@@ -174,9 +179,33 @@ impl Scan {
         let mut seen = HashSet::new();
         problems.retain(|p| seen.insert(p.clone()));
 
-        let mut state = self.0.state();
-        let number = state.snapshot.number + 1;
-        state.snapshot = Arc::new(Snapshot { folders, problems, scanned: Some(now), number });
-        state.finished = Some(Instant::now());
+        let folders = Arc::new(folders);
+        let before = self.0.snapshot();
+        let publish = |problems, devices| {
+            let mut state = self.0.state();
+            let number = state.snapshot.number + 1;
+            state.snapshot =
+                Arc::new(Snapshot { folders: folders.clone(), problems, devices, scanned: Some(now), number });
+            state.finished = Some(Instant::now());
+        };
+        // Syncthing is only asked if there is a conflict, as the names are not shown
+        // anywhere else.
+        let conflicts = folders.iter().any(|f| f.index.conflicts().len() > 0);
+        let Some(syncthing) = config.syncthing.as_ref().filter(|_| conflicts) else {
+            return publish(problems, Vec::new());
+        };
+        // After a restart of the machine, Syncthing may only be starting too. The files
+        // can be seen while waiting for it.
+        let mut patience = Duration::ZERO;
+        if before.scanned.is_none() {
+            publish(problems.clone(), Vec::new());
+            patience = STARTUP;
+        }
+        let devices = syncthing.device_names(patience).unwrap_or_else(|e| {
+            problems.push(format!("Cannot get the names of your devices from Syncthing: {e}"));
+            // It may just be restarting, so the names from before are still right.
+            before.devices.clone()
+        });
+        publish(problems, devices);
     }
 }

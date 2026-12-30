@@ -1,7 +1,9 @@
 //! The HTTP API, described in openapi.yaml. Everything is read-only.
 
 use crate::{
-    assets, content, diff,
+    assets,
+    conflicts::{ConflictCopy, copies_of},
+    content, diff,
     index::{UNKNOWN, Version},
     query::{self, Change as ChangeKind, Cursor},
     store::{Folder, Live, Snapshot, Store},
@@ -20,6 +22,7 @@ use axum::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     borrow::Cow,
+    cmp::Reverse,
     fmt::Write as _,
     fs::File,
     io::{self, Read},
@@ -33,6 +36,7 @@ const PAGE: usize = 50;
 const MAX_PAGE: usize = 1000;
 const MAX_DIR_FILES: usize = 1000;
 const MAX_RESULTS: usize = 100;
+const MAX_CONFLICTS: usize = 1000;
 /// Version id of the current file.
 const LIVE: &str = "live";
 
@@ -44,6 +48,7 @@ pub fn router(store: App) -> Router {
         .route("/status", get(status))
         .route("/scans", post(start_scan))
         .route("/changes", get(changes))
+        .route("/conflicts", get(conflicts))
         .route("/directory", get(directory))
         .route("/files", get(files))
         .route("/matches", get(matches))
@@ -159,10 +164,32 @@ fn find_folder(snapshot: &Snapshot, name: &str) -> Result<usize, ApiError> {
     found.ok_or(ApiError::new(StatusCode::NOT_FOUND, "no such folder"))
 }
 
-fn find_file<'a>(snapshot: &'a Snapshot, folder: &str, path: &str) -> Result<(&'a Folder, usize), ApiError> {
+/// A file that was asked for. All paths come from the index, not from the request.
+struct Found<'a> {
+    folder: &'a Folder,
+    path: Cow<'a, str>,
+    /// `None` if only conflict copies are left of it, after a deletion won.
+    file: Option<usize>,
+    /// Its conflict copies: their numbers in the index, and their version ids.
+    copies: Vec<(usize, String)>,
+}
+
+impl Found<'_> {
+    /// Oldest first.
+    fn versions(&self) -> &[Version] {
+        self.file.map_or(&[], |file| self.folder.index.versions(file))
+    }
+}
+
+fn find_file<'a>(snapshot: &'a Snapshot, folder: &str, path: &str) -> Result<Found<'a>, ApiError> {
     let folder = &snapshot.folders[find_folder(snapshot, folder)?];
-    let file = folder.index.find(path).ok_or(ApiError::new(StatusCode::NOT_FOUND, "no such file"))?;
-    Ok((folder, file))
+    let copies = copies_of(&folder.index, path);
+    let file = folder.index.find(path);
+    let of_copy =
+        |(copy, _): &(usize, String)| ConflictCopy::parse(folder.index.path(*copy)).map(|c| c.original.into());
+    let path = file.map(|f| folder.index.path(f).into()).or_else(|| copies.first().and_then(of_copy));
+    let path = path.ok_or(ApiError::new(StatusCode::NOT_FOUND, "no such file"))?;
+    Ok(Found { folder, path, file, copies })
 }
 
 /// The `next` value of an earlier answer. Empty or missing for the first one.
@@ -194,6 +221,7 @@ struct FolderInfo {
     name: String,
     files: usize,
     versions: usize,
+    conflicts: usize,
     bytes: u64,
     skipped: usize,
     error: Option<String>,
@@ -209,6 +237,7 @@ async fn status(State(store): State<App>) -> Json<Status> {
         name: f.name.clone(),
         files: f.index.file_count(),
         versions: f.index.version_count(),
+        conflicts: f.index.conflicts().len(),
         bytes: f.index.bytes,
         skipped: f.skipped,
         error: f.error.clone(),
@@ -281,6 +310,14 @@ async fn changes(State(store): State<App>, Params(q): Params<ChangesQuery>) -> A
         for event in &events {
             let folder = &snapshot.folders[event.folder];
             let change = query::change(folder, event);
+            let path = folder.index.path(event.file);
+            if change == ChangeKind::Added
+                && let Some(ConflictCopy { original, id, .. }) = ConflictCopy::parse(path)
+            {
+                let (folder, time) = (folder.name.clone(), event.time());
+                items.push(Change { folder, path: original, kind: "conflict", time, from: None, to: Some(id) });
+                continue;
+            }
             let versions = folder.index.versions(event.file);
             let to = match event.version.and_then(|v| versions.get(v + 1)) {
                 Some(version) => Some(version.tag.id()),
@@ -288,7 +325,7 @@ async fn changes(State(store): State<App>, Params(q): Params<ChangesQuery>) -> A
             };
             items.push(Change {
                 folder: folder.name.clone(),
-                path: folder.index.path(event.file).to_owned(),
+                path: path.to_owned(),
                 kind: match change {
                     ChangeKind::Added => "added",
                     ChangeKind::Changed => "changed",
@@ -302,6 +339,75 @@ async fn changes(State(store): State<App>, Params(q): Params<ChangesQuery>) -> A
         }
         let next = if events.len() < limit { None } else { Cursor::after(cursor, &events) };
         Ok(ChangeList { items, next: next.map(|c| c.to_string()) })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ConflictsQuery {
+    folder: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ConflictList {
+    conflicts: Vec<Conflict>,
+    truncated: bool,
+}
+
+#[derive(Serialize)]
+struct Conflict {
+    folder: String,
+    /// The file that the conflict is about, not the copy.
+    path: String,
+    version: String,
+    /// When the copy arrived or was last changed.
+    changed: i64,
+    /// Of the file, which can be gone.
+    state: &'static str,
+    winner: Option<Device>,
+}
+
+/// The device whose change won a conflict.
+#[derive(Serialize)]
+struct Device {
+    /// The first characters of its ID.
+    id: String,
+    /// From Syncthing, if it may be asked.
+    name: Option<String>,
+}
+
+fn winner(copy: &mut ConflictCopy, names: &[(String, String)]) -> Option<Device> {
+    let id = copy.winner.take()?;
+    let name = names.iter().find(|(device, _)| *device == id).map(|(_, name)| name.clone());
+    Some(Device { id, name })
+}
+
+async fn conflicts(State(store): State<App>, Params(q): Params<ConflictsQuery>) -> ApiResult<ConflictList> {
+    with_snapshot(store, move |snapshot| {
+        let wanted = folder_filter(snapshot, q.folder.as_deref())?;
+        let folders = snapshot.folders.iter().enumerate().filter(|(f, _)| wanted.is_none_or(|w| w == *f));
+        let mut copies: Vec<_> = folders.flat_map(|(_, f)| f.index.conflicts().map(move |copy| (f, copy))).collect();
+        copies.sort_by_key(|(folder, copy)| Reverse(folder.index.changed(*copy)));
+        let truncated = copies.len() > MAX_CONFLICTS;
+        copies.truncate(MAX_CONFLICTS);
+        let info = |(folder, copy): (&Folder, usize)| {
+            let path = folder.index.path(copy);
+            // Resolved since the last scan.
+            if folder.live(path) == Live::Gone {
+                return None;
+            }
+            let changed = folder.index.changed(copy);
+            let mut copy = ConflictCopy::parse(path)?;
+            Some(Conflict {
+                folder: folder.name.clone(),
+                winner: winner(&mut copy, &snapshot.devices),
+                version: copy.id,
+                changed,
+                state: state(folder.live(&copy.original)),
+                path: copy.original,
+            })
+        };
+        Ok(ConflictList { conflicts: copies.into_iter().filter_map(info).collect(), truncated })
     })
     .await
 }
@@ -468,6 +574,26 @@ struct FileVersions {
     live: Option<LiveInfo>,
     /// Newest first.
     versions: Vec<VersionInfo>,
+    /// The one with the latest content first.
+    conflicts: Vec<ConflictInfo>,
+    /// Set if this file is a conflict copy itself.
+    conflict_of: Option<ConflictOf>,
+}
+
+#[derive(Serialize)]
+struct ConflictInfo {
+    id: String,
+    /// The name that the copy has on disk.
+    name: String,
+    written: i64,
+    size: u64,
+    winner: Option<Device>,
+}
+
+#[derive(Serialize)]
+struct ConflictOf {
+    path: String,
+    version: String,
 }
 
 #[derive(Serialize)]
@@ -484,32 +610,47 @@ struct VersionsQuery {
 
 async fn versions(State(store): State<App>, Params(q): Params<VersionsQuery>) -> ApiResult<FileVersions> {
     with_snapshot(store, move |snapshot| {
-        let (folder, file) = find_file(snapshot, &q.folder, &q.path)?;
-        let live = folder.live(folder.index.path(file));
-        let versions = folder.index.versions(file);
+        let found = find_file(snapshot, &q.folder, &q.path)?;
+        let folder = found.folder;
+        let live = folder.live(&found.path);
+        let versions = found.versions();
+        let copy = |(copy, _): &(usize, String)| {
+            let path = folder.index.path(*copy);
+            let Live::File { written, size } = folder.live(path) else { return None };
+            let mut copy = ConflictCopy::parse(path)?;
+            let name = path.rsplit('/').next().unwrap_or_default().to_owned();
+            Some(ConflictInfo { winner: winner(&mut copy, &snapshot.devices), id: copy.id, name, written, size })
+        };
+        let mut conflicts: Vec<_> = found.copies.iter().filter_map(copy).collect();
+        conflicts.sort_by_key(|c| Reverse(c.written));
         Ok(FileVersions {
             folder: folder.name.clone(),
-            path: folder.index.path(file).to_owned(),
+            path: found.path.to_string(),
             state: state(live),
-            added: versions.is_empty().then(|| folder.index.changed(file)),
+            added: found.file.filter(|_| versions.is_empty()).map(|file| folder.index.changed(file)),
             live: match live {
                 Live::File { written, size } => Some(LiveInfo { written, size }),
                 _ => None,
             },
             versions: versions.iter().rev().map(Into::into).collect(),
+            conflicts,
+            conflict_of: ConflictCopy::parse(&found.path).map(|c| ConflictOf { path: c.original, version: c.id }),
         })
     })
     .await
 }
 
 /// Opens a version by its id. Also returns the name it has on disk.
-fn open(folder: &Folder, file: usize, id: &str) -> Result<(File, u64, String), ApiError> {
+fn open(found: &Found<'_>, id: &str) -> Result<(File, u64, String), ApiError> {
     const GONE: ApiError = ApiError::new(StatusCode::NOT_FOUND, "this version no longer exists");
-    let path = folder.index.path(file);
+    let (folder, path) = (found.folder, &*found.path);
     let (opened, name) = if id == LIVE {
         (folder.open_live(path), path.to_owned())
+    } else if let Some((copy, _)) = found.copies.iter().find(|(_, copy)| copy == id) {
+        let path = folder.index.path(*copy);
+        (folder.open_live(path), path.to_owned())
     } else {
-        let version = folder.index.versions(file).iter().find(|v| v.tag.id() == id).ok_or(GONE)?;
+        let version = found.versions().iter().find(|v| v.tag.id() == id).ok_or(GONE)?;
         (folder.open_version(path, version.tag), tagged_paths(path, version.tag).swap_remove(0))
     };
     match opened {
@@ -530,8 +671,8 @@ const LARGE: u64 = 10;
 
 /// Reads a version, up to `limit` bytes. Also returns whether there is more, and
 /// then ends with the last full line.
-fn read(folder: &Folder, file: usize, id: &str, limit: u64) -> Result<(Vec<u8>, bool), ApiError> {
-    let (file, size, _) = open(folder, file, id)?;
+fn read(found: &Found<'_>, id: &str, limit: u64) -> Result<(Vec<u8>, bool), ApiError> {
+    let (file, size, _) = open(found, id)?;
     let mut bytes = Vec::with_capacity(usize::try_from(size.min(limit)).unwrap_or(0));
     // The file may be growing, so the size alone is not a safe limit.
     file.take(limit).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
@@ -600,9 +741,9 @@ enum Diff<'a> {
 async fn diff(State(store): State<App>, Params(q): Params<DiffQuery>) -> Result<Response, ApiError> {
     let limit = store.config.max_diff_bytes.saturating_mul(if q.large { LARGE } else { 1 });
     with_files(store, move |snapshot| {
-        let (folder, file) = find_file(snapshot, &q.folder, &q.path)?;
-        let (from, from_cut) = read(folder, file, &q.from, limit)?;
-        let (to, to_cut) = read(folder, file, &q.to, limit)?;
+        let found = find_file(snapshot, &q.folder, &q.path)?;
+        let (from, from_cut) = read(&found, &q.from, limit)?;
+        let (to, to_cut) = read(&found, &q.to, limit)?;
         let cut = from_cut || to_cut;
         let identical = !cut && from == to;
         let (Some(from), Some(to)) = (decode(from, from_cut), decode(to, to_cut)) else {
@@ -645,8 +786,8 @@ enum VersionText<'a> {
 async fn text(State(store): State<App>, Params(q): Params<TextQuery>) -> Result<Response, ApiError> {
     let limit = store.config.max_diff_bytes;
     with_files(store, move |snapshot| {
-        let (folder, file) = find_file(snapshot, &q.folder, &q.path)?;
-        let (bytes, cut) = read(folder, file, &q.version, limit)?;
+        let found = find_file(snapshot, &q.folder, &q.path)?;
+        let (bytes, cut) = read(&found, &q.version, limit)?;
         let Some(text) = decode(bytes, cut) else {
             return Ok(Json(if cut { VersionText::TooLarge { limit } } else { VersionText::Binary }).into_response());
         };
@@ -668,8 +809,8 @@ struct ContentQuery {
 async fn content(State(store): State<App>, Params(q): Params<ContentQuery>) -> Result<Response, ApiError> {
     let snapshot = store.snapshot();
     let work = move || {
-        let (folder, file) = find_file(&snapshot, &q.folder, &q.path)?;
-        open(folder, file, &q.version)
+        let found = find_file(&snapshot, &q.folder, &q.path)?;
+        open(&found, &q.version)
     };
     let (file, size, name) = tokio::task::spawn_blocking(work).await.map_err(|_| UNREADABLE)??;
     let file = tokio::io::AsyncReadExt::take(tokio::fs::File::from_std(file), size);

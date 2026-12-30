@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getDownloadContentUrl, listVersions } from '../lib/client';
-  import { bytes, count, day, fullTime, splitPath, time } from '../lib/format';
+  import { bytes, count, day, fullTime, splitPath, time, winnerOf } from '../lib/format';
   import { href, replaceRoute, resource, route } from '../lib/state.svelte';
   import Compare from './Compare.svelte';
 
@@ -19,6 +19,8 @@
   const history = resource((options) => listVersions({ folder, path }, options));
   const parts = $derived(splitPath(path));
   const deleted = $derived(history.data?.state === 'deleted');
+  /** Set if this file is such a copy itself. */
+  const conflictOf = $derived(history.data?.conflict_of);
   const when = (unix: number) => `${day(unix)}, ${time(unix)}`;
 
   /** The current file and all saved versions, newest first. */
@@ -38,16 +40,32 @@
     return [{ ...current, exact: fullTime(live.written), size: live.size }, ...saved];
   });
 
+  /** What other devices wrote at the same time. */
+  const copies = $derived<Entry[]>(
+    (history.data?.conflicts ?? []).map(({ id, written, size }) => {
+      return { id, title: 'Conflict copy', detail: `Written ${when(written)}`, exact: fullTime(written), size };
+    }),
+  );
+  const all = $derived([...copies, ...entries]);
+  /** Set if a conflict copy is selected. */
+  const conflict = $derived(history.data?.conflicts.find((c) => c.id === selected?.id));
+
   // Without a choice in the URL, show the latest change.
-  const index = $derived(Math.max(0, entries.findIndex((e) => e.id === route.v)));
-  const selected = $derived(entries[index]);
-  const missing = $derived(route.v !== '' && entries.length > 0 && selected?.id !== route.v);
-  /** Compared with the version before it, unless something else was chosen. */
+  const selected = $derived(all.find((e) => e.id === route.v) ?? entries[0] ?? copies[0]);
+  const missing = $derived(route.v !== '' && all.length > 0 && selected?.id !== route.v);
+  /**
+   * Compared with the version before it, unless something else was chosen. A conflict
+   * copy is compared with the current file, or the last one there was.
+   */
   const from = $derived.by(() => {
     if (route.from === 'none') return '';
-    const chosen = entries.find((e) => e.id === route.from && e !== selected);
-    return (chosen ?? entries[index + 1])?.id ?? '';
+    const chosen = all.find((e) => e.id === route.from && e !== selected);
+    const usual = conflict ? entries[0] : entries[entries.indexOf(selected!) + 1];
+    return (chosen ?? usual)?.id ?? '';
   });
+
+  /** Several conflict copies differ only in their time. */
+  const label = (entry: Entry) => (copies.includes(entry) ? `${entry.title}, ${entry.detail.toLowerCase()}` : entry.title);
 
   const download = (id: string) => getDownloadContentUrl({ folder, path, version: id });
 
@@ -59,12 +77,28 @@
   }
 </script>
 
+{#snippet version(entry: Entry, older: Entry | undefined)}
+  <a href={href({ v: entry.id, from: '', line: '' })} aria-current={entry === selected && !missing ? 'true' : undefined}>
+    <strong title={entry.exact}>{entry.title}</strong>
+    {#if entry.detail}<span>{entry.detail}</span>{/if}
+    <span class="size">{bytes(entry.size)} <small>{growth(entry.size, older)}</small></span>
+  </a>
+{/snippet}
+
 <header>
   <a class="back" href={route.v ? href({ v: '', from: '', line: '' }) : href({ folder: '', path: '' })}>
     {route.v ? 'All versions' : 'Back to list'}
   </a>
   <h1>{parts[1]}</h1>
   <p class="where">{[folder, parts[0].slice(0, -1)].filter(Boolean).join(' / ')}</p>
+  {#if conflictOf}
+    <p class="hint">
+      This is a conflict copy.
+      <a href={href({ path: conflictOf.path, v: conflictOf.version, from: '', line: '' })}>
+        Compare it with {splitPath(conflictOf.path)[1]}
+      </a>
+    </p>
+  {/if}
 </header>
 
 {#if history.error}
@@ -75,19 +109,24 @@
       <p class="summary">
         {history.data.added === null
           ? count(history.data.versions.length, 'saved version')
-          : `Added ${when(history.data.added)}`}{deleted ? ', file deleted' : ''}
+          : `Added ${when(history.data.added)}`}{copies.length
+          ? `, ${count(copies.length, 'conflict copy', 'conflict copies')}`
+          : ''}{deleted ? ', file deleted' : ''}
       </p>
       {#if history.data.state === 'unknown'}
         <p class="hint">The synced folder cannot be read, so the current file is not shown.</p>
       {/if}
+      {#if copies.length}
+        <ul class="timeline copies" aria-label="Conflict copies">
+          {#each copies as copy (copy.id)}
+            <li>{@render version(copy, entries[0])}</li>
+          {/each}
+        </ul>
+      {/if}
       <ol class="timeline">
         {#each entries as entry, i (entry.id)}
           <li class={{ current: entry.id === 'live', gone: i === 0 && deleted }}>
-            <a href={href({ v: entry.id, from: '', line: '' })} aria-current={i === index && !missing ? 'true' : undefined}>
-              <strong title={entry.exact}>{entry.title}</strong>
-              {#if entry.detail}<span>{entry.detail}</span>{/if}
-              <span class="size">{bytes(entry.size)} <small>{growth(entry.size, entries[i + 1])}</small></span>
-            </a>
+            {@render version(entry, entries[i + 1])}
           </li>
         {/each}
       </ol>
@@ -97,14 +136,39 @@
       {#if missing}
         <p class="notice">This version no longer exists. Syncthing may have removed it.</p>
       {:else if selected}
+        {#if conflict}
+          <section class="conflict" aria-label="About this conflict">
+            <p>
+              <strong>Two devices changed this file before they had synced.</strong>
+              {deleted ? 'Only the conflict copy is left:' : 'Syncthing kept both changes, in two files:'}
+            </p>
+            <dl>
+              <dt>{#if from === 'live'}<span class="minus">−</span>{' '}{/if}{parts[1]}</dt>
+              <dd>{deleted ? 'Deleted.' : 'The current file.'} {winnerOf(conflict.winner)}.</dd>
+              <dt>{#if from === 'live'}<span class="plus">+</span>{' '}{/if}{conflict.name}</dt>
+              <dd>The conflict copy, with the change from another device. Syncthing does not record which one.</dd>
+            </dl>
+            <p>
+              {#if deleted}
+                The copy syncs to all your devices. Rename it to keep it, or delete it, on any device.
+              {:else}
+                Both files sync to all your devices. Take over what you need from the copy, then delete it on any device.
+              {/if}
+              {#if from === 'live'}
+                Below, <span class="minus">−</span> lines are only in the current file, and
+                <span class="plus">+</span> lines are only in the copy.
+              {/if}
+            </p>
+          </section>
+        {/if}
         <div class="choice">
           <strong>{selected.title}</strong>
           <label>
             compared with
             <select value={from} onchange={(e) => replaceRoute({ v: selected.id, from: e.currentTarget.value || 'none', line: '' })}>
               <option value="">nothing, show the text</option>
-              {#each entries as entry (entry.id)}
-                {#if entry !== selected}<option value={entry.id}>{entry.title}</option>{/if}
+              {#each all as entry (entry.id)}
+                {#if entry !== selected}<option value={entry.id}>{label(entry)}</option>{/if}
               {/each}
             </select>
           </label>

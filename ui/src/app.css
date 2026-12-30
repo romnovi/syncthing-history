@@ -9,6 +9,8 @@
   --selected: light-dark(#e0f0f6, #17333e);
   --danger: light-dark(#a8322a, #f0938a);
   --danger-bg: light-dark(#fbeae8, #3a201e);
+  --warning: light-dark(#7d5200, #f0c069);
+  --warning-bg: light-dark(#fdf0d2, #3a2d12);
   --add: light-dark(#1f7a3a, #7fd495);
   --add-bg: light-dark(#e6f6ea, #16301f);
   --found: light-dark(#ffe27a, #6e5800);
@@ -254,6 +256,15 @@ main {
   border-color: var(--accent);
 }
 
+.tabs .number {
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--warning-bg);
+  color: var(--warning);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 .crumbs {
   display: flex;
   flex-wrap: wrap;
@@ -450,6 +461,11 @@ summary span {
   accent-color: var(--accent);
 }
 
+.row .badge.conflict {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
 .badge.added {
   background: var(--add-bg);
   color: var(--add);
@@ -514,6 +530,41 @@ main > header {
   font-size: 13px;
 }
 
+.conflict {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warning);
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.conflict p,
+.conflict dl {
+  margin: 0;
+}
+
+.conflict dt {
+  margin-top: 8px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.conflict dd {
+  margin: 0 0 0 1.1em;
+  color: var(--muted);
+}
+
+.conflict dl + p {
+  margin-top: 10px;
+}
+
+.list .about {
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
 .hint button {
   height: 28px;
   margin: 2px 0;
@@ -570,6 +621,19 @@ main > header {
   border: 2px solid var(--muted);
   border-radius: 50%;
   background: var(--bg);
+}
+
+/* Not a part of the line of versions. */
+.timeline.copies {
+  margin-bottom: 8px;
+}
+
+.timeline.copies li::before {
+  display: none;
+}
+
+.timeline.copies li::after {
+  border-color: var(--warning);
 }
 
 .timeline .current::after {

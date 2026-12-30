@@ -1,5 +1,6 @@
 //! Settings, all from environment variables.
 
+use crate::syncthing::Syncthing;
 use jiff::tz::TimeZone;
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
@@ -14,6 +15,8 @@ pub struct Config {
     /// Accepted `Host` names besides localhost and IP addresses, lower case.
     /// `*` accepts any.
     pub allowed_hosts: Vec<String>,
+    /// Knows the names of the user's devices, if it may be asked.
+    pub syncthing: Option<Syncthing>,
 }
 
 /// One entry of `SCAN_DIRS`: `[name=]directory[|versions directory]`.
@@ -57,6 +60,7 @@ impl Config {
                 .map(|h| h.trim().to_ascii_lowercase())
                 .filter(|h| !h.is_empty())
                 .collect(),
+            syncthing: Syncthing::new(env("SYNCTHING_URL"), env("SYNCTHING_API_KEY"))?,
         })
     }
 }
@@ -135,6 +139,7 @@ mod tests {
             (vec![("SCAN_DIRS", "/d"), ("TZ", "Mars/Olympus")], "TZ"),
             (vec![("SCAN_DIRS", "/d"), ("INDEX_TTL", "soon")], "INDEX_TTL"),
             (vec![("SCAN_DIRS", "/d"), ("INDEX_TTL", "0")], "INDEX_TTL"),
+            (vec![("SCAN_DIRS", "/d"), ("SYNCTHING_API_KEY", "abc")], "SYNCTHING_URL"),
         ] {
             let error = load(&vars).err().unwrap();
             assert!(error.starts_with(key), "{error}");
@@ -147,5 +152,6 @@ mod tests {
         let config = load(&[("SCAN_DIRS", "/d"), ("TZ", "Europe/Berlin"), ("ALLOWED_HOSTS", "NAS.local, ")]).unwrap();
         assert_eq!((config.scan_depth, config.index_ttl.as_secs()), (3, 60));
         assert_eq!(config.allowed_hosts, ["nas.local"]);
+        assert!(config.syncthing.is_none());
     }
 }

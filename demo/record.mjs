@@ -9,6 +9,10 @@
 import { writeFileSync } from 'node:fs';
 import start from '../tests/e2e/container.ts';
 
+// A real server asks Syncthing for these, but there is none for the sample data.
+const DEVICES = { ABCDEFG: 'Laptop', HIJKLMN: 'Phone' };
+const named = (key, value) => (key === 'winner' && value ? { ...value, name: DEVICES[value.id] ?? null } : value);
+
 const stop = await start();
 try {
   const load = async (url) => {
@@ -19,7 +23,7 @@ try {
   const answers = {};
   const get = async (name, params = {}) => {
     const url = `${name}?${new URLSearchParams(params)}`;
-    return (answers[url] = await (await load(url)).json());
+    return (answers[url] = JSON.parse(await (await load(url)).text(), named));
   };
 
   const files = [];
@@ -31,8 +35,9 @@ try {
     for (const file of files) await versions({ folder, path: file.path });
   }
   async function versions(file) {
-    const { live, versions } = await get('versions', file);
-    const ids = [...(live ? ['live'] : []), ...versions.map((v) => v.id)];
+    if (answers[`versions?${new URLSearchParams(file)}`]) return;
+    const { live, versions, conflicts } = await get('versions', file);
+    const ids = [...(live ? ['live'] : []), ...versions.map((v) => v.id), ...conflicts.map((c) => c.id)];
     for (const to of ids) {
       const response = await load(`content?${new URLSearchParams({ ...file, version: to })}`);
       const name = decodeURIComponent(response.headers.get('content-disposition').split("''")[1]);
@@ -47,9 +52,13 @@ try {
 
   const { folders, scanned } = await get('status');
   await get('changes', { limit: 1000 });
+  await get('conflicts');
   for (const { name } of folders) {
     await get('changes', { folder: name, limit: 1000 });
     await directory(name, '');
+    // Files that only have conflict copies are in no directory.
+    const { conflicts } = await get('conflicts', { folder: name });
+    for (const { folder, path } of conflicts) await versions({ folder, path });
   }
   writeFileSync(process.argv[2], JSON.stringify({ recorded: scanned, answers, files }));
   console.log(`${Object.keys(answers).length} answers and ${files.length} files recorded`);

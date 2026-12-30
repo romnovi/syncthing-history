@@ -3,7 +3,8 @@
 //! All paths share one string and all versions share one vector, so 100k
 //! versions cost a few megabytes and no per-file allocations.
 
-use crate::versions::Tag;
+use crate::{conflicts::ConflictCopy, versions::Tag};
+use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {
@@ -24,6 +25,8 @@ pub struct Index {
     text: String,
     files: Vec<FileRecord>,
     versions: Vec<Version>,
+    /// Numbers of the files that are conflict copies and exist.
+    conflicts: Vec<u32>,
     pub bytes: u64,
 }
 
@@ -53,7 +56,8 @@ impl Index {
         versions.sort_by_key(|v| (v.replaced, v.tag));
         // The same tag in the current and in the old naming style.
         versions.dedup_by_key(|v| v.tag);
-        let (Ok(path), Ok(path_len), Ok(first), Ok(count)) = (
+        let (Ok(number), Ok(path), Ok(path_len), Ok(first), Ok(count)) = (
+            u32::try_from(self.files.len()),
             u32::try_from(self.text.len()),
             u32::try_from(dir.len() + name.len()),
             u32::try_from(self.versions.len()),
@@ -62,6 +66,9 @@ impl Index {
             return false;
         };
         let changed = versions.last().map(|v| v.replaced).or(arrived).unwrap_or(UNKNOWN);
+        if arrived.is_some() && ConflictCopy::parse(name).is_some() {
+            self.conflicts.push(number);
+        }
         self.files.push(FileRecord { path, path_len, first, count, changed, exists: arrived.is_some() });
         self.text.push_str(dir);
         self.text.push_str(name);
@@ -76,6 +83,7 @@ impl Index {
         self.text.shrink_to_fit();
         self.files.shrink_to_fit();
         self.versions.shrink_to_fit();
+        self.conflicts.shrink_to_fit();
         self
     }
 
@@ -85,6 +93,16 @@ impl Index {
 
     pub fn version_count(&self) -> usize {
         self.versions.len()
+    }
+
+    /// The files that are conflict copies and existed when the folder was scanned.
+    pub fn conflicts(&self) -> impl ExactSizeIterator<Item = usize> {
+        self.conflicts.iter().map(|file| *file as usize)
+    }
+
+    /// Whether the file existed when the folder was scanned.
+    pub fn exists(&self, file: usize) -> bool {
+        self.files[file].exists
     }
 
     pub fn path(&self, file: usize) -> &str {
@@ -121,8 +139,7 @@ impl Index {
     pub fn list(&self, dir: &str, deleted: bool) -> Listing<'_> {
         let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
         let mut listing = Listing { dirs: Vec::new(), files: Vec::new() };
-        let mut file = self.files.partition_point(|r| self.path_of(r) < prefix.as_str());
-        let end = file + self.count_with_prefix(file, &prefix);
+        let Range { start: mut file, end } = self.with_prefix(&prefix);
         while file < end {
             let path = self.path(file);
             if let Some(slash) = path[prefix.len()..].find('/') {
@@ -141,6 +158,12 @@ impl Index {
             }
         }
         listing
+    }
+
+    /// The files whose path starts like this.
+    pub fn with_prefix(&self, prefix: &str) -> Range<usize> {
+        let start = self.files.partition_point(|r| self.path_of(r) < prefix);
+        start..start + self.count_with_prefix(start, prefix)
     }
 
     /// Paths sharing a prefix are adjacent, so this is a binary search.

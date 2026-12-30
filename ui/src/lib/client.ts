@@ -23,7 +23,8 @@ export interface ApiError {
 
 /**
  * `live` for the current file, `trash` for a version kept by trash can
- * versioning, otherwise the time in the name of the version.
+ * versioning, `conflict-` and a part of its name for a conflict copy,
+ * otherwise the time in the name of the version.
  */
 export type VersionId = string;
 
@@ -36,6 +37,8 @@ export interface FolderInfo {
   /** Current files, and deleted ones that have saved versions. */
   files: number;
   versions: number;
+  /** Conflict copies that existed at the last scan. */
+  conflicts: number;
   /** Total size of all versions. */
   bytes: number;
   /** Entries that could not be read. */
@@ -56,7 +59,7 @@ export interface Status {
      * @nullable
      */
   scanned: number | null;
-  /** Changes whenever there is a new index. */
+  /** Changes whenever there is a new index, or new names of devices. */
   scan: number;
   time_zone: string;
 }
@@ -74,22 +77,26 @@ export interface VersionInfo {
 }
 
 /**
- * Only files without saved versions are known to be `added`.
+ * Only files without saved versions are known to be `added`. For a
+ * `conflict`, `path` is the file that it is about, and not the new copy.
  */
-export type ChangeKind = 'added' | 'changed' | 'deleted' | 'unknown';
+export type ChangeKind = 'added' | 'changed' | 'deleted' | 'conflict' | 'unknown';
 export interface Change {
   folder: string;
   path: string;
-  /** Only files without saved versions are known to be `added`. */
+  /**
+     * Only files without saved versions are known to be `added`. For a
+     * `conflict`, `path` is the file that it is about, and not the new copy.
+     */
   kind: ChangeKind;
   time: number;
   /**
-     * Id of the version that was replaced or deleted. Null if the file was added.
+     * Id of the version that was replaced or deleted. Null if the file was added, and for a conflict.
      * @nullable
      */
   from: string | null;
   /**
-     * Id of the version that came after it. Null if the file was deleted.
+     * Id of the version that came after it, or of the conflict copy. Null if the file was deleted.
      * @nullable
      */
   to: string | null;
@@ -102,6 +109,41 @@ export interface ChangeList {
      * @nullable
      */
   next: string | null;
+}
+
+export interface Device {
+  /** The first seven characters of its ID. */
+  id: string;
+  /**
+     * From Syncthing. Null if it may not be asked or does not know it.
+     * @nullable
+     */
+  name: string | null;
+}
+
+/**
+ * The device whose change won. Syncthing does not record whose change is in the
+ * copy. Null if the name of the copy does not say it.
+ */
+export type Winner = Device | null;
+
+export interface Conflict {
+  folder: string;
+  /** The file that the conflict is about, not the copy. */
+  path: string;
+  /** The copy. */
+  version: VersionId;
+  /** When the copy arrived or was last changed. */
+  changed: number;
+  /** Of the file itself. It can be deleted, as a deletion can win a conflict too. */
+  state: FileState;
+  winner: Winner;
+}
+
+export interface ConflictList {
+  conflicts: Conflict[];
+  /** True if there are more. */
+  truncated: boolean;
 }
 
 export interface Subdirectory {
@@ -163,12 +205,28 @@ export interface LiveInfo {
   size: number;
 }
 
+export interface ConflictInfo {
+  id: VersionId;
+  /** The name that the copy has on disk. */
+  name: string;
+  written: number;
+  size: number;
+  winner: Winner;
+}
+
+export interface ConflictOf {
+  /** The file that it is a copy of. */
+  path: string;
+  /** The id of the copy among the versions of that file. */
+  version: VersionId;
+}
+
 export interface FileVersions {
   folder: string;
   path: string;
   state: FileState;
   /**
-     * When the file arrived. Null if it has saved versions.
+     * When the file arrived. Null if it has saved versions, or if only conflict copies of it are left.
      * @nullable
      */
   added: number | null;
@@ -176,6 +234,10 @@ export interface FileVersions {
   live: LiveInfo | null;
   /** Newest first. */
   versions: VersionInfo[];
+  /** Its conflict copies, the one with the latest content first. */
+  conflicts: ConflictInfo[];
+  /** Set if this file is a conflict copy itself. */
+  conflict_of: ConflictOf | null;
 }
 
 export type TextDiffKind = 'text';
@@ -343,6 +405,11 @@ export type ListChangesParams = {
   limit?: number;
 };
 
+export type ListConflictsParams = {
+  /** Name of a folder. Empty or missing includes all folders. */
+  folder?: FolderFilterParameter;
+};
+
 export type GetDirectoryParams = {
   /** Name of a folder, as listed by `getStatus`. */
   folder: FolderParameter;
@@ -397,7 +464,8 @@ export type GetTextParams = {
   path: PathParameter;
   /**
    * `live` for the current file, `trash` for a version kept by trash can
-   * versioning, otherwise the time in the name of the version.
+   * versioning, `conflict-` and a part of its name for a conflict copy,
+   * otherwise the time in the name of the version.
    */
   version: VersionParameter;
   /**
@@ -414,7 +482,8 @@ export type DownloadContentParams = {
   path: PathParameter;
   /**
    * `live` for the current file, `trash` for a version kept by trash can
-   * versioning, otherwise the time in the name of the version.
+   * versioning, `conflict-` and a part of its name for a conflict copy,
+   * otherwise the time in the name of the version.
    */
   version: VersionParameter;
 };
@@ -488,6 +557,39 @@ export const getListChangesUrl = (params?: ListChangesParams,) => {
 export const listChanges = async (params?: ListChangesParams, options?: Parameters<typeof request>[1]): Promise<ChangeList> => {
 
   return request<ChangeList>(getListChangesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getListConflictsUrl = (params?: ListConflictsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `api/conflicts?${stringifiedParams}` : `api/conflicts`
+}
+
+/**
+ * When a file was changed on two devices at once, Syncthing keeps the change
+ * that lost as a copy next to the file.
+ * @summary Conflict copies, latest first
+ */
+export const listConflicts = async (params?: ListConflictsParams, options?: Parameters<typeof request>[1]): Promise<ConflictList> => {
+
+  return request<ConflictList>(getListConflictsUrl(params),
   {
     ...options,
     method: 'GET'

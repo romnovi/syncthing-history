@@ -1,4 +1,4 @@
-export type Tab = 'history' | 'files';
+export type Tab = 'history' | 'files' | 'conflicts';
 
 /** Everything the URL remembers. Kept in the hash, so the server needs no routes. */
 export interface Route {
@@ -27,6 +27,7 @@ export function parseRoute(hash: string): Route {
   for (const key of ['scope', 'dir', 'q', 'inside', 'folder', 'path', 'v', 'from', 'line'] as const) route[key] = params.get(key) ?? '';
   // Links to a directory had no tab while the files were the start page.
   if (params.get('tab') === 'files' || (route.dir && !params.has('tab'))) route.tab = 'files';
+  if (params.get('tab') === 'conflicts') route.tab = 'conflicts';
   return route;
 }
 

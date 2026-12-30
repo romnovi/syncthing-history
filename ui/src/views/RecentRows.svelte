@@ -12,16 +12,17 @@
 </script>
 
 <ul>
-  {#each items.slice(0, shown) as item (`${item.folder}/${item.path}/${item.from ?? ''}`)}
+  {#each items.slice(0, shown) as item (`${item.folder}/${item.path}/${item.from ?? item.to}`)}
     <FileRow
       folder={item.folder}
       path={item.path}
       added={item.kind === 'added'}
       deleted={item.kind === 'deleted'}
+      conflict={item.kind === 'conflict'}
       detail={['today', 'yesterday'].includes(period) ? time(item.time) : day(item.time)}
       title={fullTime(item.time)}
       v={item.to ?? item.from ?? ''}
-      from={(item.to && item.from) || 'none'}
+      from={item.kind === 'conflict' ? '' : (item.to && item.from) || 'none'}
     />
   {/each}
   {#if shown < items.length}

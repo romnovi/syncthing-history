@@ -38,6 +38,12 @@ export function versionsOf(file: { versions: number; changed: number }): string 
   return file.versions ? `${count(file.versions, 'version')}, ${day(file.changed)}` : `added ${day(file.changed)}`;
 }
 
+/** Says whose change won a conflict. `null` if that is not known. */
+export function winnerOf(winner: { id: string; name: string | null } | null): string {
+  if (!winner) return 'The change from one device won';
+  return `The change from ${winner.name ?? `device ${winner.id}`} won`;
+}
+
 /** The words of a search, in lower case. */
 export const words = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
 

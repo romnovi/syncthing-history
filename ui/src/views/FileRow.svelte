@@ -9,6 +9,8 @@
     location?: boolean;
     added?: boolean;
     deleted?: boolean;
+    /** A copy of a change that lost a conflict. */
+    conflict?: boolean;
     /** Something about an old version, not about the current file. */
     old?: boolean;
     /** A search whose words are marked in the path. */
@@ -23,7 +25,7 @@
     line?: string;
   }
   const {
-    folder, path, location = true, added = false, deleted = false, old = false, q = '', excerpt, detail, title,
+    folder, path, location = true, added = false, deleted = false, conflict = false, old = false, q = '', excerpt, detail, title,
     v = '', from = '', line = '',
   }: Props = $props();
 
@@ -48,6 +50,7 @@
     </span>
     {#if added}<span class="badge added">added</span>{/if}
     {#if deleted}<span class="badge">deleted</span>{/if}
+    {#if conflict}<span class="badge conflict">conflict</span>{/if}
     {#if old}<span class="badge old">old version</span>{/if}
     <span class="detail" {title}>{detail}</span>
   </a>
