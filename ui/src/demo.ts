@@ -2,6 +2,7 @@
  * Stands in for the server in the demo on the web: plays back what a real one
  * answered (see demo/record.mjs), and searches by itself. Not part of the app.
  */
+import './demo.css';
 import type { Directory, FileInfo, FileList, FileVersions, Match, MatchList, Status } from './lib/client';
 import { words } from './lib/format';
 // The name of the built file contains a hash, so that a browser never combines this
@@ -109,21 +110,35 @@ window.fetch = async (input, options) => {
   return found ? Response.json(found) : Response.json({ error: 'This is not in the demo.' }, { status: 404 });
 };
 
+/** The name of a recorded file, and an address that works for a minute. */
+async function open(url: string) {
+  const file = (await server).file(new URLSearchParams(url.split('?')[1]));
+  if (!file) return null;
+  const href = URL.createObjectURL(new Blob([bytes(file.data)]));
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  return { href, download: file.name };
+}
+
 addEventListener('click', async (event) => {
   const url = (event.target as Element).closest('a[download]')?.getAttribute('href');
   if (!url?.startsWith('api/content?')) return;
   event.preventDefault();
-  const file = (await server).file(new URLSearchParams(url.split('?')[1]));
-  if (!file) return;
-  const href = URL.createObjectURL(new Blob([bytes(file.data)]));
-  Object.assign(document.createElement('a'), { href, download: file.name }).click();
-  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  const file = await open(url);
+  if (file) Object.assign(document.createElement('a'), file).click();
 });
+
+// Pictures are not loaded with fetch. Svelte sets their address as an attribute.
+const { setAttribute } = Element.prototype;
+HTMLImageElement.prototype.setAttribute = function (name, value) {
+  if (name !== 'src' || !value.startsWith('api/content?')) return setAttribute.call(this, name, value);
+  void open(value).then((file) => {
+    if (file) setAttribute.call(this, 'src', file.href);
+    else this.dispatchEvent(new Event('error'));
+  });
+};
 
 const note = document.createElement('a');
 note.href = 'https://github.com/romnovi/syncthing-history#readme';
 note.textContent = 'Demo data · README';
-note.style.cssText = `
-  position: fixed; right: 16px; bottom: 8px; z-index: 2; padding: 5px 12px; border-radius: 6px;
-  background: var(--accent); color: var(--bg); font-size: 13px; text-decoration: none;`;
+note.className = 'demo-note';
 document.body.append(note);

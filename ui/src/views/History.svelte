@@ -1,8 +1,9 @@
 <script lang="ts">
   import { getDownloadContentUrl, listVersions } from '../lib/client';
-  import { bytes, count, day, fullTime, splitPath, time, winnerOf } from '../lib/format';
+  import { bytes, count, day, fullTime, isPicture, splitPath, time, winnerOf } from '../lib/format';
   import { href, replaceRoute, resource, route } from '../lib/state.svelte';
   import Compare from './Compare.svelte';
+  import Picture from './Picture.svelte';
 
   const { folder, path }: { folder: string; path: string } = $props();
 
@@ -58,7 +59,7 @@
    * copy is compared with the current file, or the last one there was.
    */
   const from = $derived.by(() => {
-    if (route.from === 'none') return '';
+    if (route.from === 'none' || isPicture(path)) return '';
     const chosen = all.find((e) => e.id === route.from && e !== selected);
     const usual = conflict ? entries[0] : entries[entries.indexOf(selected!) + 1];
     return (chosen ?? usual)?.id ?? '';
@@ -68,6 +69,12 @@
   const label = (entry: Entry) => (copies.includes(entry) ? `${entry.title}, ${entry.detail.toLowerCase()}` : entry.title);
 
   const download = (id: string) => getDownloadContentUrl({ folder, path, version: id });
+
+  /**
+   * The current file keeps its id when it changes, but browsers only load a picture again
+   * if its address is another one. The server ignores `state`.
+   */
+  const picture = ({ id, exact, size }: Entry) => `${download(id)}&state=${encodeURIComponent(`${exact} ${size}`)}`;
 
   /** Size change compared with the version before it, which is next in the list. */
   function growth(size: number, older: Entry | undefined): string {
@@ -163,20 +170,28 @@
         {/if}
         <div class="choice">
           <strong>{selected.title}</strong>
-          <label>
-            compared with
-            <select value={from} onchange={(e) => replaceRoute({ v: selected.id, from: e.currentTarget.value || 'none', line: '' })}>
-              <option value="">nothing, show the text</option>
-              {#each all as entry (entry.id)}
-                {#if entry !== selected}<option value={entry.id}>{label(entry)}</option>{/if}
-              {/each}
-            </select>
-          </label>
+          {#if !isPicture(path)}
+            <label>
+              compared with
+              <select value={from} onchange={(e) => replaceRoute({ v: selected.id, from: e.currentTarget.value || 'none', line: '' })}>
+                <option value="">nothing, show the text</option>
+                {#each all as entry (entry.id)}
+                  {#if entry !== selected}<option value={entry.id}>{label(entry)}</option>{/if}
+                {/each}
+              </select>
+            </label>
+          {/if}
           <a href={download(selected.id)} download>Download</a>
         </div>
-        {#key `${from}\n${selected.id}\n${route.line}`}
-          <Compare {folder} {path} {from} to={selected.id} />
-        {/key}
+        {#if isPicture(path)}
+          {#key picture(selected)}
+            <Picture src={picture(selected)} alt={selected.title} />
+          {/key}
+        {:else}
+          {#key `${from}\n${selected.id}\n${route.line}`}
+            <Compare {folder} {path} {from} to={selected.id} />
+          {/key}
+        {/if}
       {/if}
     </section>
   </div>

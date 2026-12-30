@@ -21,6 +21,7 @@ Not affiliated with the Syncthing project.
   before a file was ignored.
 - Shows a file's versions: when each was written, and how its size changed.
 - Compares any two versions of a text file, unified or side by side, with the changed words marked.
+- Shows any version of a picture, in the formats that your browser knows.
 - Shows the text of a deleted file, and downloads any version.
 - Lists the conflicts, which are files that were changed on two devices at once, and compares the copy that Syncthing
   kept with the current file. It says whose change won. Whose change is in the copy is not known, as Syncthing does not
@@ -28,6 +29,23 @@ Not affiliated with the Syncthing project.
 
 There is no database, no login and nothing is ever written. To restore a file, use Syncthing's own UI. To resolve a
 conflict, take over what you need from the copy and delete it on any device.
+
+## Performance
+
+Small enough for a Raspberry Pi with a 64-bit system. The image is about 1 MB to download, for `amd64` and `arm64`. When
+nobody has the page open, the viewer does not read the disks, so they can sleep.
+
+Measured with 20,000 files and 100,000 saved versions:
+
+| | |
+|---|---|
+| Memory | 6 MB, and up to 16 MB while comparing large files |
+| Scanning all folders | 0.15 seconds |
+| Answering a request for a folder, a file's versions or a change | about 1 ms |
+| Searching inside all versions | 1 second |
+
+The times are from an Apple M1 Pro. A Raspberry Pi takes longer, above all to scan a
+hard disk or an SD card.
 
 ## Run it
 

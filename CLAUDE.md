@@ -76,8 +76,9 @@ Data flow: `config` → `scan` (`discover` finds folders, `scan` reads each one)
   follows symlinks, since a synced symlink could lead out of the folder.
 - **Runtime.** Tokio runs on one thread. Anything that touches the disk goes through `with_snapshot` or `with_files` in
   `http.rs`. Work that holds whole files in memory also takes a permit from `Store::diffs`, at most two at once.
-- **Untrusted content.** `/api/content` serves files only as downloads with a sandboxing CSP, never to be displayed on
-  this origin. `check_host` blocks DNS rebinding.
+- **Untrusted content.** `/api/content` serves files only as downloads with a sandboxing CSP, never to be displayed as a
+  page on this origin. The UI shows pictures from it only in `<img>`, where nothing in them can run. `check_host` blocks
+  DNS rebinding.
 - **Lints.** Clippy pedantic; `unwrap`, `expect` and `panic` are warnings outside tests, and `make check` and CI fail on
   warnings. Every `#[allow]` needs a `reason`. `unsafe` is forbidden.
 - **Embedded UI.** `build.rs` gzips `ui/dist` (or `UI_DIST`) into the binary. Without it, debug builds embed a

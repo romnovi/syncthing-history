@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { getDownloadContentUrl, listVersions, startScan } from './client';
-import { byPeriod, bytes, count, day, groupCopies, mark, period, splitPath, winnerOf } from './format';
+import { byPeriod, bytes, count, day, groupCopies, isPicture, mark, period, splitPath, winnerOf } from './format';
 import { formatRoute, parseRoute } from './route';
 
 test('bytes', () => {
@@ -16,6 +16,11 @@ test('bytes', () => {
     [-2500, '-2.5 KB'],
   ];
   for (const [n, text] of cases) expect(bytes(n)).toBe(text);
+});
+
+test('pictures are known by their name', () => {
+  for (const path of ['a.png', 'Trip/IMG 1.JPG', 'b.jpeg', 'c.webp', 'd.HEIC']) expect(isPicture(path)).toBe(true);
+  for (const path of ['logo.svg', 'png', 'a.png.txt', 'photos.jpg/list', 'scan.pdf']) expect(isPicture(path)).toBe(false);
 });
 
 test('count', () => {

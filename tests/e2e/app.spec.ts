@@ -316,6 +316,20 @@ test('the width of the list can be changed and is remembered', async ({ page, is
   await expect.poll(width).toBe(before);
 });
 
+test('the options below the files share a line if they fit', async ({ page }) => {
+  await page.goto(`${process.env.BASE_URL}/#tab=files&scope=Notes`);
+  const top = async (name: string) => (await page.getByRole('checkbox', { name }).boundingBox())!.y;
+  const apart = async () => (await top('Group conflicts')) - (await top('Show deleted files'));
+  await expect(page.getByRole('checkbox', { name: 'Group conflicts' })).toBeVisible();
+  await page.setViewportSize({ width: 1600, height: 800 });
+  await expect.poll(apart).toBe(0);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect.poll(apart).toBe(0);
+  // The list is at its narrowest next to an open file.
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await expect.poll(apart).toBeGreaterThan(20);
+});
+
 test('deleted files are marked in the history', async ({ page }) => {
   await openGroups(page);
   await list(page).getByRole('link', { name: /^Old idea\.txt.*deleted/ }).click();
@@ -570,10 +584,53 @@ test('versions can be downloaded', async ({ page }) => {
   expect((await download).suggestedFilename()).toBe('Crème brûlée.md');
 });
 
-test('files that are not text are explained', async ({ page }) => {
+test('pictures are shown, one version at a time', async ({ page, isMobile }) => {
   await open(page, 'Notes', 'Journal/2026/Garden.png');
+  await expect(changes(page).getByRole('img', { name: 'Current file' })).toBeVisible();
+  await expect(changes(page)).toContainText('480 × 300 pixels');
+  await expect(changes(page).getByRole('combobox')).toHaveCount(0);
+  await expect(changes(page).getByRole('link', { name: 'Download' })).toBeVisible();
+
+  if (isMobile) await page.getByRole('link', { name: 'All versions' }).click();
+  await versions(page).last().getByRole('link').click();
+  await expect(changes(page).getByRole('img', { name: /^Written / })).toBeVisible();
+  await expect(changes(page).getByRole('img')).toHaveCount(1);
+});
+
+test('files that cannot be shown are explained', { tag: '@server' }, async ({ page }) => {
+  await open(page, 'work/Projects', 'site/app.wasm');
   await expect(changes(page)).toContainText('this is not a text file');
   await expect(changes(page).getByRole('link', { name: 'Download' })).toBeVisible();
+  await open(page, 'Photos', 'Camera/IMG_2041.heic');
+  await expect(changes(page)).toContainText('Your browser cannot show this picture.');
+  await expect(changes(page).getByRole('link', { name: 'Download' })).toBeVisible();
+  // The current file is empty, but the older version can be shown.
+  await open(page, 'Photos', 'Camera/Scan.png');
+  await expect(changes(page)).toContainText('Your browser cannot show this picture.');
+  await open(page, 'Photos', 'Camera/Scan.png', '');
+  await versions(page).last().getByRole('link').click();
+  await expect(changes(page)).toContainText('480 × 300 pixels');
+});
+
+test('a picture is loaded again when it changes', { tag: '@server' }, async ({ page }) => {
+  let written = 0;
+  await page.route('**/api/versions?*', async (route) => {
+    const response = await route.fetch();
+    const file = await response.json();
+    file.live.written += written;
+    await route.fulfill({ response, json: file });
+  });
+  const loaded: string[] = [];
+  page.on('request', (request) => request.url().includes('version=live') && loaded.push(request.url()));
+  await open(page, 'Notes', 'Journal/2026/Garden.png');
+  await expect(changes(page)).toContainText('480 × 300 pixels');
+  expect(loaded).toHaveLength(1);
+  written = 60;
+  await page.getByRole('button', { name: 'Rescan' }).click();
+  await expect.poll(() => loaded.length).toBe(2);
+  // With the same address, Firefox and Safari would show the old picture.
+  expect(loaded[1]).not.toBe(loaded[0]);
+  await expect(changes(page)).toContainText('480 × 300 pixels');
 });
 
 test('switching files never mixes the two', { tag: '@server' }, async ({ page, isMobile }) => {

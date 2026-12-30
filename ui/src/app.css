@@ -435,17 +435,19 @@ summary span {
 .list .bottom {
   position: sticky;
   bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
   margin-top: auto;
+  padding: 10px 16px;
   border-top: 1px solid var(--line);
   background: var(--panel);
 }
 
 .bottom .option {
+  padding: 0;
   border: 0;
-}
-
-.bottom .option + .option {
-  padding-top: 0;
+  white-space: nowrap;
 }
 
 /* Stays in view at the bottom of the list, however long that is. */
@@ -836,6 +838,15 @@ main > header {
 
 .gap button:hover {
   color: var(--accent);
+}
+
+/* The squares show where it is transparent, in both themes. */
+.picture {
+  display: block;
+  max-width: 100%;
+  max-height: 70cqh;
+  border: 1px solid var(--line);
+  background: repeating-conic-gradient(#fff 0 25%, #e4e6e8 0 50%) 0 0 / 16px 16px;
 }
 
 /* Depends on the space next to the list, whose width can be changed. */

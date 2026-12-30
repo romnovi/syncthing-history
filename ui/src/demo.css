@@ -1,0 +1,34 @@
+/* Only in the demo. Lies over the corner of the open file. */
+.demo-note {
+  position: fixed;
+  right: 16px;
+  bottom: 8px;
+  z-index: 2;
+  padding: 5px 12px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 13px;
+  text-align: center;
+  text-decoration: none;
+}
+
+/* On a phone it would cover the end of the list, so it has a line of its own below the app. */
+@media (max-width: 760px) {
+  body {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+  }
+
+  body > .app {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .demo-note {
+    position: static;
+    order: 1;
+    border-radius: 0;
+  }
+}

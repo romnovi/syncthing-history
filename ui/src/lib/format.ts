@@ -38,6 +38,9 @@ export function versionsOf(file: { versions: number; changed: number }): string 
   return file.versions ? `${count(file.versions, 'version')}, ${day(file.changed)}` : `added ${day(file.changed)}`;
 }
 
+/** Whether a browser may be able to show the file. SVG is not among them, as it is compared as text. */
+export const isPicture = (path: string) => /\.(png|jpe?g|jfif|gif|webp|avif|bmp|ico|heic|heif)$/i.test(path);
+
 /** Says whose change won a conflict. `null` if that is not known. */
 export function winnerOf(winner: { id: string; name: string | null } | null): string {
   if (!winner) return 'The change from one device won';
