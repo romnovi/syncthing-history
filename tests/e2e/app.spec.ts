@@ -58,7 +58,14 @@ test('files can be browsed by directory', async ({ page }) => {
   await list(page).getByRole('link', { name: /^site/ }).click();
   await expect(list(page).getByRole('link', { name: /^\.env/ })).toContainText('1 version');
   await list(page).getByRole('link', { name: /^src/ }).click();
+  await expect(list(page).getByRole('link', { name: /server\.js/ })).toBeVisible();
+  await expect(list(page).getByRole('link', { name: /index\.html/ })).toHaveCount(0);
+  const deleted = page.getByRole('checkbox', { name: 'Show deleted files' });
+  await expect(deleted).not.toBeChecked();
+  await deleted.check();
   await expect(list(page).getByRole('link', { name: /index\.html/ })).toContainText('deleted');
+  await page.reload();
+  await expect(deleted).toBeChecked();
 
   await page.getByRole('navigation', { name: 'Directory' }).getByRole('link', { name: 'work/Projects' }).click();
   await expect(list(page).getByRole('link', { name: /^site/ })).toContainText('4 files');
@@ -115,6 +122,11 @@ test('groups of the history open and close', async ({ page }) => {
 
   // The header stays in view, also when the group is closed from its end.
   await groups.first().click();
+  await expect(links).toHaveCount(103);
+  // More rows appear when scrolling.
+  await links.nth(99).scrollIntoViewIfNeeded();
+  await expect(links).toHaveCount(203);
+  await links.nth(199).scrollIntoViewIfNeeded();
   await expect(links).toHaveCount(208);
   await links.nth(204).scrollIntoViewIfNeeded();
   await groups.first().click();

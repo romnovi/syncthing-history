@@ -6,7 +6,7 @@
   const { q, scope }: { q: string; scope: string } = $props();
 </script>
 
-<label class="inside">
+<label class="option">
   <input
     type="checkbox"
     checked={!!route.inside}

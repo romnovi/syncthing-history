@@ -3,7 +3,7 @@
 use crate::{
     config::Config,
     files,
-    index::Index,
+    index::{Index, Listing},
     scan::{discover, has_entries, scan},
     versions::{Tag, tagged_paths},
 };
@@ -59,6 +59,12 @@ impl Folder {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Live::Gone,
             Err(_) => Live::Unknown,
         }
+    }
+
+    /// Lists one directory. If the synced folder is not visible, no file counts as
+    /// deleted.
+    pub fn list(&self, dir: &str, deleted: bool) -> Listing<'_> {
+        self.index.list(dir, deleted || !self.live_mounted)
     }
 
     /// Opens the current file.

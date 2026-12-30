@@ -1,6 +1,6 @@
 <script lang="ts">
   import { bytes, count } from '../lib/format';
-  import { href, status } from '../lib/state.svelte';
+  import { href, layout, showDeleted, status } from '../lib/state.svelte';
   import Directory from './Directory.svelte';
 
   const { scope, dir }: { scope: string; dir: string } = $props();
@@ -33,4 +33,8 @@
   {#key `${folder}\n${dir}`}
     <Directory {folder} {dir} />
   {/key}
+  <label class="option bottom">
+    <input type="checkbox" checked={layout.deleted} onchange={(event) => showDeleted(event.currentTarget.checked)} />
+    Show deleted files
+  </label>
 {/if}

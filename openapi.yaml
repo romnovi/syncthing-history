@@ -68,13 +68,17 @@ paths:
   /tree:
     get:
       operationId: getTree
-      summary: One directory level, including deleted files that have saved versions
+      summary: One directory level
       parameters:
         - $ref: '#/components/parameters/Folder'
         - name: path
           in: query
           description: Directory within the folder. Empty for the folder itself.
           schema: { type: string, default: '' }
+        - name: deleted
+          in: query
+          description: Also list and count deleted files that have saved versions.
+          schema: { type: boolean, default: false }
       responses:
         '200':
           description: OK. A directory that does not exist is empty.

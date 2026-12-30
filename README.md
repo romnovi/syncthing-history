@@ -12,11 +12,11 @@ Not affiliated with the Syncthing project.
 - Finds the Syncthing folders under the directories you mount. A folder inside another Syncthing folder is not
   found by itself; list it in `SCAN_DIRS`.
 - Lists new, changed and deleted files, newest first, grouped by day, week and month.
-- Lets you browse all files, including deleted ones that have saved versions, and search them by name.
+- Lets you browse all files and search them by name, also deleted ones that have saved versions.
 - Searches inside text files and all their saved versions instead, if you tick a box.
 - Leaves out the files Syncthing ignores, by the patterns in the folder's `.stignore`. That includes versions saved
   before a file was ignored.
-- Shows a file's versions: when each was written, when it was replaced, and how its size changed.
+- Shows a file's versions: when each was written, and how its size changed.
 - Compares any two versions of a text file, unified or side by side, with the changed words marked.
 - Shows the text of a deleted file, and downloads any version.
 

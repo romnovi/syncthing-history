@@ -223,10 +223,10 @@ async fn files_without_versions_are_added() {
     );
     assert_eq!(recent["items"].as_array().unwrap().len(), 3);
 
-    let tree = ok(&app, "/api/tree?folder=n").await;
+    let tree = ok(&app, "/api/tree?folder=n&deleted=true").await;
     assert_eq!(tree["dirs"], json!([{"name": "dir", "files": 2}]));
     assert_eq!(column(&tree["files"], "path"), ["changed.md"]);
-    let dir = ok(&app, "/api/tree?folder=n&path=dir").await;
+    let dir = ok(&app, "/api/tree?folder=n&path=dir&deleted=true").await;
     assert_eq!(column(&dir["files"], "state"), ["deleted", "live"]);
     assert_eq!((&dir["files"][1]["versions"], &dir["files"][1]["changed"]), (&json!(0), &json!(created)));
     assert_eq!(column(&ok(&app, "/api/search?q=new").await["files"], "path"), ["dir/new.md"]);
@@ -304,13 +304,35 @@ async fn tree_lists_one_level() {
         .file("n/.stversions/a/sub/y~20260101-000000.md", "x", 1)
         .file("n/.stversions/a0~20260101-000000", "x", 1);
     let app = f.app(&[]);
-    let root = ok(&app, "/api/tree?folder=n").await;
+    let root = ok(&app, "/api/tree?folder=n&deleted=true").await;
     assert_eq!(root["dirs"], json!([{"name": "a-b", "files": 1}, {"name": "a", "files": 2}]));
     assert_eq!(column(&root["files"], "path"), ["a", "a0"]);
-    let sub = ok(&app, "/api/tree?folder=n&path=a").await;
+    let sub = ok(&app, "/api/tree?folder=n&path=a&deleted=true").await;
     assert_eq!(sub["dirs"], json!([{"name": "sub", "files": 1}]));
     assert_eq!(sub["files"][0]["path"], "a/x.md");
     assert_eq!(sub["files"][0]["versions"], 2);
+}
+
+#[tokio::test]
+async fn tree_leaves_out_deleted_files_unless_asked() {
+    let f = Fixture::new();
+    f.file("n/here", "x", 1)
+        .file("n/a/here", "x", 1)
+        .file("n/.stversions/gone~20260101-000000", "x", 1)
+        .file("n/.stversions/here~20260101-000000", "x", 1)
+        .file("n/.stversions/a/gone~20260101-000000", "x", 1)
+        .file("n/.stversions/b/gone~20260101-000000", "x", 1);
+    let app = f.app(&[]);
+    let tree = ok(&app, "/api/tree?folder=n").await;
+    assert_eq!(tree["dirs"], json!([{"name": "a", "files": 1}]));
+    assert_eq!(column(&tree["files"], "path"), ["here"]);
+    let tree = ok(&app, "/api/tree?folder=n&deleted=true").await;
+    assert_eq!(tree["dirs"], json!([{"name": "a", "files": 2}, {"name": "b", "files": 1}]));
+    assert_eq!(column(&tree["files"], "path"), ["gone", "here"]);
+
+    // Without the synced folder, nothing is known to be deleted.
+    let app = f.app(&[("SCAN_DIRS", "n=$DIR/missing|$DIR/n/.stversions")]);
+    assert_eq!(column(&ok(&app, "/api/tree?folder=n").await["files"], "path"), ["gone", "here"]);
 }
 
 #[tokio::test]

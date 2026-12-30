@@ -304,6 +304,8 @@ struct TreeQuery {
     /// Empty for the folder itself.
     #[serde(default)]
     path: String,
+    #[serde(default)]
+    deleted: bool,
 }
 
 #[derive(Serialize)]
@@ -352,7 +354,7 @@ fn file_info(folder: &Folder, file: usize) -> FileInfo {
 async fn tree(State(store): State<App>, Params(q): Params<TreeQuery>) -> ApiResult<Tree> {
     with_snapshot(store, move |snapshot| {
         let folder = &snapshot.folders[find_folder(snapshot, &q.folder)?];
-        let listing = folder.index.list(q.path.trim_matches('/'));
+        let listing = folder.list(q.path.trim_matches('/'), q.deleted);
         Ok(Tree {
             dirs: listing
                 .dirs

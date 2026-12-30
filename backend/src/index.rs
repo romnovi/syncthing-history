@@ -34,6 +34,8 @@ struct FileRecord {
     first: u32,
     count: u32,
     changed: i64,
+    /// Whether the file existed when the folder was scanned.
+    exists: bool,
 }
 
 /// One directory level: subdirectories with their file count, and file numbers.
@@ -60,7 +62,7 @@ impl Index {
             return false;
         };
         let changed = versions.last().map(|v| v.replaced).or(arrived).unwrap_or(UNKNOWN);
-        self.files.push(FileRecord { path, path_len, first, count, changed });
+        self.files.push(FileRecord { path, path_len, first, count, changed, exists: arrived.is_some() });
         self.text.push_str(dir);
         self.text.push_str(name);
         self.bytes += versions.iter().map(|v| v.size).sum::<u64>();
@@ -114,8 +116,9 @@ impl Index {
         self.files.partition_point(|r| self.path_of(r) <= path)
     }
 
-    /// Lists one directory. `dir` has no trailing slash; the root is empty.
-    pub fn list(&self, dir: &str) -> Listing<'_> {
+    /// Lists one directory, with or without files that no longer exist. `dir` has
+    /// no trailing slash; the root is empty.
+    pub fn list(&self, dir: &str, deleted: bool) -> Listing<'_> {
         let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
         let mut listing = Listing { dirs: Vec::new(), files: Vec::new() };
         let mut file = self.files.partition_point(|r| self.path_of(r) < prefix.as_str());
@@ -124,11 +127,16 @@ impl Index {
             let path = self.path(file);
             if let Some(slash) = path[prefix.len()..].find('/') {
                 let sub = &path[..=prefix.len() + slash];
-                let count = self.count_with_prefix(file, sub);
-                listing.dirs.push((&sub[prefix.len()..sub.len() - 1], count));
-                file += count;
+                let next = file + self.count_with_prefix(file, sub);
+                let count = self.files[file..next].iter().filter(|r| deleted || r.exists).count();
+                if count > 0 {
+                    listing.dirs.push((&sub[prefix.len()..sub.len() - 1], count));
+                }
+                file = next;
             } else {
-                listing.files.push(file);
+                if deleted || self.files[file].exists {
+                    listing.files.push(file);
+                }
                 file += 1;
             }
         }

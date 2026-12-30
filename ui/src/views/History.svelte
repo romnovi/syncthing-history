@@ -25,13 +25,14 @@
   const entries = $derived.by<Entry[]>(() => {
     if (!history.data) return [];
     const { live, versions } = history.data;
-    const saved = versions.map((v, i) => ({
-      id: v.id,
-      title: v.written === null ? 'Write time not kept' : `Written ${when(v.written)}`,
-      detail: `${i === 0 && deleted ? 'Deleted' : 'Replaced'} ${when(v.replaced)}`,
-      exact: fullTime(v.written ?? v.replaced),
-      size: v.size,
-    }));
+    const saved = versions.map((v, i) => {
+      const gone = i === 0 && deleted;
+      const end = `${gone ? 'Deleted' : 'Replaced'} ${when(v.replaced)}`;
+      // A trash can does not keep when a file was written.
+      if (v.written === null) return { id: v.id, title: end, detail: '', exact: fullTime(v.replaced), size: v.size };
+      const title = `Written ${when(v.written)}`;
+      return { id: v.id, title, detail: gone ? end : '', exact: fullTime(v.written), size: v.size };
+    });
     if (!live) return saved;
     const current = { id: 'live', title: 'Current file', detail: `Written ${when(live.written)}` };
     return [{ ...current, exact: fullTime(live.written), size: live.size }, ...saved];
@@ -48,7 +49,6 @@
     return (chosen ?? entries[index + 1])?.id ?? '';
   });
 
-  const label = (e: Entry) => (e.id === 'live' ? e.title : e.title === 'Write time not kept' ? e.detail : e.title);
   const download = (id: string) => getDownloadVersionUrl({ folder, path, v: id });
 
   /** Size change compared with the version before it, which is next in the list. */
@@ -85,7 +85,7 @@
           <li class={{ current: entry.id === 'live', gone: i === 0 && deleted }}>
             <a href={href({ v: entry.id, from: '' })} aria-current={i === index && !missing ? 'true' : undefined}>
               <strong title={entry.exact}>{entry.title}</strong>
-              <span>{entry.detail}</span>
+              {#if entry.detail}<span>{entry.detail}</span>{/if}
               <span class="size">{bytes(entry.size)} <small>{growth(entry.size, entries[i + 1])}</small></span>
             </a>
           </li>
@@ -98,13 +98,13 @@
         <p class="notice">This version no longer exists. Syncthing may have removed it.</p>
       {:else if selected}
         <div class="choice">
-          <strong>{label(selected)}</strong>
+          <strong>{selected.title}</strong>
           <label>
             compared with
             <select value={from} onchange={(e) => replaceRoute({ v: selected.id, from: e.currentTarget.value || 'none' })}>
               <option value="">nothing, show the text</option>
               {#each entries as entry (entry.id)}
-                {#if entry !== selected}<option value={entry.id}>{label(entry)}</option>{/if}
+                {#if entry !== selected}<option value={entry.id}>{entry.title}</option>{/if}
               {/each}
             </select>
           </label>

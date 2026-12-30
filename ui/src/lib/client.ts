@@ -300,6 +300,8 @@ export type GetTreeParams = {
   folder: FolderParameter;
   /** Directory within the folder. Empty for the folder itself. */
   path?: string;
+  /** Also list and count deleted files that have saved versions. */
+  deleted?: boolean;
 };
 
 export type SearchFilesParams = {
@@ -441,7 +443,7 @@ export const getGetTreeUrl = (params: GetTreeParams,) => {
 }
 
 /**
- * @summary One directory level, including deleted files that have saved versions
+ * @summary One directory level
  */
 export const getTree = async (params: GetTreeParams, options?: Parameters<typeof request>[1]): Promise<Tree> => {
 

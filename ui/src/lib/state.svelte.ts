@@ -32,6 +32,8 @@ export const layout = $state({
   split: localStorage.getItem('layout') === 'split',
   /** Width of the list in pixels; 0 lets the page decide. */
   list: Number(localStorage.getItem('list-width')) || 0,
+  /** Deleted files among the others. */
+  deleted: localStorage.getItem('deleted') === 'show',
 });
 
 export function setLayout(split: boolean) {
@@ -42,6 +44,11 @@ export function setLayout(split: boolean) {
 export function setListWidth(pixels: number) {
   layout.list = Math.max(0, Math.round(pixels));
   localStorage.setItem('list-width', String(layout.list));
+}
+
+export function showDeleted(show: boolean) {
+  layout.deleted = show;
+  localStorage.setItem('deleted', show ? 'show' : 'hide');
 }
 
 const THEMES = ['auto', 'light', 'dark'] as const;

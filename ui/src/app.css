@@ -206,6 +206,8 @@ button:disabled {
 }
 
 .list {
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
   border-right: 1px solid var(--line);
   background: var(--panel);
@@ -305,6 +307,11 @@ summary::before {
   rotate: 45deg;
 }
 
+/* Where more rows are added. */
+.rest {
+  height: 1px;
+}
+
 summary span {
   margin-left: auto;
   color: var(--muted);
@@ -388,7 +395,7 @@ summary span {
 }
 
 
-.inside {
+.option {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -396,9 +403,19 @@ summary span {
   border-bottom: 1px solid var(--line);
 }
 
-.inside input {
+.option input {
   height: auto;
   margin: 0;
+}
+
+/* At the bottom of the pane, however long the list is. */
+.option.bottom {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  background: var(--panel);
 }
 
 /* Stays in view at the bottom of the list, however long that is. */

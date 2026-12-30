@@ -1,12 +1,12 @@
 <script lang="ts">
   import { getTree } from '../lib/client';
   import { count, fullTime, versionsOf } from '../lib/format';
-  import { href, resource } from '../lib/state.svelte';
+  import { href, layout, resource } from '../lib/state.svelte';
   import FileRow from './FileRow.svelte';
 
   const { folder, dir }: { folder: string; dir: string } = $props();
 
-  const tree = resource((options) => getTree({ folder, path: dir }, options));
+  const tree = resource((options) => getTree({ folder, path: dir, deleted: layout.deleted }, options));
 </script>
 
 {#if tree.error}

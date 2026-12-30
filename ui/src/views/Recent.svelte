@@ -1,9 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { getRecent, type RecentItem } from '../lib/client';
-  import { byPeriod, day, fullTime, time } from '../lib/format';
+  import { byPeriod } from '../lib/format';
+  import { near } from '../lib/near';
   import { status } from '../lib/state.svelte';
-  import FileRow from './FileRow.svelte';
+  import RecentRows from './RecentRows.svelte';
 
   const { scope }: { scope: string } = $props();
 
@@ -28,7 +29,7 @@
       let all = again ? [] : items;
       let before = again ? '' : next;
       do {
-        const limit = all.length ? 1000 : 200;
+        const limit = all.length ? 1000 : 100;
         const page = await getRecent({ folder: scope, before: before ?? '', limit }, { signal });
         all = [...all, ...page.items];
         before = page.next;
@@ -40,15 +41,6 @@
       error = (reason as Error).message;
     }
     loading = false;
-  }
-
-  /** Loads more when the end of the list comes into view. */
-  function end(node: HTMLElement) {
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting) && !loading) void load(false);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
   }
 
   const isOpen = (name: string, i: number) => open[name] ?? i === 0;
@@ -82,20 +74,7 @@
       <span>{group.items.length}{next && i === groups.length - 1 ? '+' : ''}</span>
     </summary>
     {#if isOpen(group.period, i)}
-      <ul>
-        {#each group.items as item (`${item.folder}/${item.path}/${item.id ?? ''}`)}
-          <FileRow
-            folder={item.folder}
-            path={item.path}
-            added={item.change === 'added'}
-            deleted={item.change === 'deleted'}
-            detail={['today', 'yesterday'].includes(group.period) ? time(item.time) : day(item.time)}
-            title={fullTime(item.time)}
-            v={item.next ?? item.id ?? ''}
-            from={(item.next && item.id) || 'none'}
-          />
-        {/each}
-      </ul>
+      <RecentRows items={group.items} period={group.period} />
     {/if}
   </details>
 {/each}
@@ -104,7 +83,7 @@
   <p class="notice error" role="alert">{error}</p>
 {:else if next}
   {#key items}
-    <p class="notice loading" {@attach end}>Loading…</p>
+    <p class="notice loading" {@attach near(() => !loading && load(false))}>Loading…</p>
   {/key}
 {:else if !items.length}
   <p class={['notice', { loading: loading || status.info?.scanning }]}>
