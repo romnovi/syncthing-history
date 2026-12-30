@@ -236,6 +236,11 @@ h2::first-letter {
   font-size: 12px;
 }
 
+.badge.added {
+  background: var(--add-bg);
+  color: var(--add);
+}
+
 .notice {
   margin: 0;
   padding: 16px;

@@ -54,6 +54,22 @@ pub fn stat(root: &Path, path: &str) -> io::Result<Stat> {
     })
 }
 
+/// Unix time at which a file was created on this machine, if the system knows.
+#[cfg(target_os = "linux")]
+pub fn created(path: &Path) -> Option<i64> {
+    use rustix::fs::{CWD, StatxFlags, statx};
+    // The standard library cannot tell in a musl build, which the image uses.
+    let stat = statx(CWD, path, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::BTIME).ok()?;
+    StatxFlags::from_bits_retain(stat.stx_mask).contains(StatxFlags::BTIME).then_some(stat.stx_btime.tv_sec)
+}
+
+/// Unix time at which a file was created on this machine, if the system knows.
+#[cfg(not(target_os = "linux"))]
+pub fn created(path: &Path) -> Option<i64> {
+    let time = std::fs::symlink_metadata(path).ok()?.created().ok()?;
+    Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs().cast_signed())
+}
+
 /// Opens a regular file for reading and returns its size.
 pub fn open_file(root: &Path, path: &str) -> io::Result<(File, u64)> {
     let (dir, name) = open_parent(root, path)?;

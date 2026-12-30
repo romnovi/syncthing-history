@@ -1,13 +1,14 @@
-//! Finds Syncthing folders and reads their version directories.
+//! Finds Syncthing folders, and lists their files and versions.
 
 use crate::{
     config::ScanEntry,
+    files,
     index::{Index, UNKNOWN, Version},
     versions::{Tag, untag},
 };
 use jiff::tz::TimeZone;
 use std::{
-    fs, io,
+    fs, io, mem,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -97,8 +98,8 @@ fn is_folder(dir: &Path) -> bool {
     dir.join(VERSIONS_DIR).is_dir() || dir.join(MARKER).exists()
 }
 
-/// Does not look inside a folder it has found: that would mean reading through
-/// the synced files on every scan.
+/// Does not look inside a folder it has found. To the outer folder, the files of
+/// a folder in it are ordinary files.
 fn search(dir: &Path, prefix: &str, depth: usize, found: &mut Vec<FolderPaths>, unreadable: &mut Vec<String>) {
     if depth == 0 {
         return;
@@ -133,18 +134,25 @@ pub struct ScanResult {
     pub index: Index,
     /// Entries left out: unreadable, or with a name that is not valid UTF-8.
     pub skipped: usize,
-    /// Set when the version directory itself could not be read.
+    /// Set when the folder or its version directory could not be read.
     pub error: Option<String>,
 }
 
-pub fn scan(versions_dir: &Path, tz: &TimeZone) -> ScanResult {
-    let mut scanner = Scanner { tz, index: Index::default(), skipped: 0 };
-    let error = match scanner.walk(versions_dir, "") {
-        Ok(()) => None,
-        // Normal for a folder with versioning off or nothing archived yet.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => Some(format!("Cannot read {}: {}", versions_dir.display(), describe(&e))),
-    };
+pub fn scan(paths: &FolderPaths, tz: &TimeZone) -> ScanResult {
+    let mut scanner = Scanner { paths, tz, index: Index::default(), skipped: 0 };
+    let mut items = Vec::new();
+    let mut error = None;
+    for tree in [Tree::Versions, Tree::Live] {
+        match scanner.read_dir(tree, "", &mut items) {
+            Ok(()) => {}
+            // Normal for a folder with versioning off or nothing archived yet.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                error.get_or_insert(format!("Cannot read {}: {}", scanner.root(tree).display(), describe(&e)));
+            }
+        }
+    }
+    scanner.add(items, "");
     ScanResult { index: scanner.index.finish(), skipped: scanner.skipped, error }
 }
 
@@ -158,15 +166,25 @@ fn describe(error: &io::Error) -> String {
     }
 }
 
+/// The two places with files: the synced folder, and the versions kept of it.
+#[derive(Clone, Copy)]
+enum Tree {
+    Live,
+    Versions,
+}
+
 struct Scanner<'a> {
+    paths: &'a FolderPaths,
     tz: &'a TimeZone,
     index: Index,
     skipped: usize,
 }
 
 enum Item {
-    File(Version),
-    Dir,
+    Version(Version),
+    /// The current file, with the time it arrived.
+    Current(i64),
+    Dir(Tree),
 }
 
 enum Entry {
@@ -176,60 +194,88 @@ enum Entry {
 }
 
 impl Scanner<'_> {
-    /// Visits entries in the byte order of their full paths, which is what
-    /// [`Index`] needs. Sorting a directory as `name/` achieves that without
-    /// ever holding more than one directory's entries per level.
-    fn walk(&mut self, dir: &Path, prefix: &str) -> io::Result<()> {
-        let mut items: Vec<(String, Item)> = Vec::new();
-        for entry in fs::read_dir(dir)? {
-            match entry.map_or(Entry::Unreadable, |e| self.read(&e)) {
+    fn root(&self, tree: Tree) -> &Path {
+        match tree {
+            Tree::Live => &self.paths.live,
+            Tree::Versions => &self.paths.versions,
+        }
+    }
+
+    fn read_dir(&mut self, tree: Tree, dir: &str, items: &mut Vec<(String, Item)>) -> io::Result<()> {
+        for entry in fs::read_dir(self.root(tree).join(dir))? {
+            match entry.map_or(Entry::Unreadable, |e| self.read(tree, &e)) {
                 Entry::Item(name, item) => items.push((name, item)),
                 Entry::Ignored => {}
                 Entry::Unreadable => self.skipped += 1,
             }
         }
-        items.sort_by(|a, b| a.0.cmp(&b.0));
-
-        let mut versions = Vec::new();
-        let mut items = items.into_iter().peekable();
-        while let Some((name, item)) = items.next() {
-            match item {
-                Item::Dir => {
-                    let sub = format!("{prefix}{name}");
-                    if self.walk(&dir.join(&name), &sub).is_err() {
-                        self.skipped += 1;
-                    }
-                }
-                Item::File(version) => {
-                    versions.push(version);
-                    if items.peek().is_none_or(|(next, _)| *next != name) {
-                        if !self.index.push(prefix, &name, &mut versions) {
-                            self.skipped += 1;
-                        }
-                        versions.clear();
-                    }
-                }
-            }
-        }
         Ok(())
     }
 
-    fn read(&self, entry: &fs::DirEntry) -> Entry {
+    /// Adds one directory, given its entries from both trees. Goes through them
+    /// in the byte order of their full paths, which is what [`Index`] needs.
+    /// Sorting a directory as `name/` achieves that without ever holding more
+    /// than one directory's entries per level.
+    fn add(&mut self, mut items: Vec<(String, Item)>, prefix: &str) {
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        let (mut arrived, mut versions, mut inside) = (None, Vec::new(), Vec::new());
+        let mut items = items.into_iter().peekable();
+        while let Some((name, item)) = items.next() {
+            match item {
+                Item::Version(version) => versions.push(version),
+                Item::Current(time) => arrived = Some(time),
+                Item::Dir(tree) => {
+                    if self.read_dir(tree, &format!("{prefix}{name}"), &mut inside).is_err() {
+                        self.skipped += 1;
+                    }
+                }
+            }
+            if items.peek().is_some_and(|(next, _)| *next == name) {
+                continue;
+            }
+            if name.ends_with('/') {
+                self.add(mem::take(&mut inside), &format!("{prefix}{name}"));
+            } else {
+                if !self.index.push(prefix, &name, arrived.take(), &mut versions) {
+                    self.skipped += 1;
+                }
+                versions.clear();
+            }
+        }
+    }
+
+    fn read(&self, tree: Tree, entry: &fs::DirEntry) -> Entry {
         let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else {
             return Entry::Unreadable;
         };
+        // The versions may be in the folder under another name.
+        if matches!(tree, Tree::Live) && (is_internal(&name) || entry.path() == self.paths.versions) {
+            return Entry::Ignored;
+        }
         if kind.is_dir() {
-            return Entry::Item(name + "/", Item::Dir);
+            return Entry::Item(name + "/", Item::Dir(tree));
         }
         if !kind.is_file() {
             return Entry::Ignored; // symlinks and special files, as Syncthing does
         }
         let Ok(meta) = entry.metadata() else { return Entry::Unreadable };
+        if matches!(tree, Tree::Live) {
+            // Syncthing keeps the time a file was written, so only the file system
+            // knows when it got here. If it does not, the time of writing has to do.
+            let arrived = files::created(&entry.path()).unwrap_or(meta.mtime());
+            return Entry::Item(name, Item::Current(arrived));
+        }
         let (name, tag) = untag(&name);
         let version = match tag.to_unix(self.tz) {
             Some(replaced) => Version { tag, replaced, written: meta.mtime(), size: meta.len() },
             None => Version { tag: Tag::NONE, replaced: meta.mtime(), written: UNKNOWN, size: meta.len() },
         };
-        Entry::Item(name, Item::File(version))
+        Entry::Item(name, Item::Version(version))
     }
+}
+
+/// Syncthing's own files, and downloads that are not complete yet.
+fn is_internal(name: &str) -> bool {
+    let temporary = |n: &str| n.starts_with(".syncthing.") || n.starts_with("~syncthing~");
+    matches!(name, VERSIONS_DIR | MARKER | ".stignore") || name.strip_suffix(".tmp").is_some_and(temporary)
 }

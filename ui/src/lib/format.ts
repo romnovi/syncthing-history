@@ -33,6 +33,11 @@ export function day(unix: number, now = Date.now()): string {
   return (sameYear ? dateThisYear : date).format(unix * 1000);
 }
 
+/** What a list says about a file: its versions, or when it arrived if it has none. */
+export function versionsOf(file: { versions: number; changed: number }): string {
+  return file.versions ? `${count(file.versions, 'version')}, ${day(file.changed)}` : `added ${day(file.changed)}`;
+}
+
 /** Splits a path into its directory (with trailing slash) and file name. */
 export function splitPath(path: string): [dir: string, name: string] {
   const slash = path.lastIndexOf('/') + 1;

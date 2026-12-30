@@ -141,7 +141,7 @@ impl Scan {
         let folders: Vec<Folder> = paths
             .into_iter()
             .map(|p| {
-                let result = scan(&p.versions, &config.tz);
+                let result = scan(&p, &config.tz);
                 Folder {
                     live_mounted: has_entries(&p.live),
                     name: p.name,
@@ -155,7 +155,9 @@ impl Scan {
             .collect();
 
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs().cast_signed());
-        let ahead = |f: &Folder| (0..f.index.file_count()).any(|i| f.index.latest(i).replaced > now + 120);
+        let ahead = |f: &Folder| {
+            (0..f.index.file_count()).any(|i| f.index.versions(i).last().is_some_and(|v| v.replaced > now + 120))
+        };
         if folders.iter().any(ahead) {
             problems.push(format!(
                 "Some versions are dated in the future. TZ is {}; set it to the time zone Syncthing uses.",

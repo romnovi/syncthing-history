@@ -160,7 +160,7 @@ fn find_folder(snapshot: &Snapshot, name: &str) -> Result<usize, ApiError> {
 
 fn find_file<'a>(snapshot: &'a Snapshot, folder: &str, path: &str) -> Result<(&'a Folder, usize), ApiError> {
     let folder = &snapshot.folders[find_folder(snapshot, folder)?];
-    let file = folder.index.find(path).ok_or(ApiError::new(StatusCode::NOT_FOUND, "no versions of this file"))?;
+    let file = folder.index.find(path).ok_or(ApiError::new(StatusCode::NOT_FOUND, "no such file"))?;
     Ok((folder, file))
 }
 
@@ -257,10 +257,11 @@ struct RecentItem {
     folder: String,
     path: String,
     change: &'static str,
-    /// The version that came after this one, `live` if that is the current file.
+    time: i64,
+    /// The version that was replaced, if there was one.
+    id: Option<String>,
+    /// The version that came after it, `live` if that is the current file.
     next: Option<String>,
-    #[serde(flatten)]
-    version: VersionInfo,
 }
 
 async fn recent(State(store): State<App>, Params(q): Params<RecentQuery>) -> ApiResult<Recent> {
@@ -286,20 +287,22 @@ async fn recent(State(store): State<App>, Params(q): Params<RecentQuery>) -> Api
                 continue;
             }
             let versions = folder.index.versions(event.file);
-            let next = match versions.get(event.version + 1) {
+            let next = match event.version.and_then(|v| versions.get(v + 1)) {
                 Some(version) => Some(version.tag.id()),
-                None => (change == Change::Changed).then(|| LIVE.to_owned()),
+                None => matches!(change, Change::Added | Change::Changed).then(|| LIVE.to_owned()),
             };
             items.push(RecentItem {
-                next,
                 folder: folder.name.clone(),
                 path: folder.index.path(event.file).to_owned(),
                 change: match change {
+                    Change::Added => "added",
                     Change::Changed => "changed",
                     Change::Deleted => "deleted",
                     Change::Unknown => "unknown",
                 },
-                version: (&versions[event.version]).into(),
+                time: event.time(),
+                id: event.version.map(|v| versions[v].tag.id()),
+                next,
             });
         }
         let at_end = checked == events.len() && events.len() < batch;
@@ -336,7 +339,7 @@ struct FileInfo {
     folder: String,
     path: String,
     versions: usize,
-    replaced: i64,
+    changed: i64,
     /// `live`, `deleted` or `unknown`.
     state: &'static str,
 }
@@ -355,7 +358,7 @@ fn file_info(folder: &Folder, file: usize) -> FileInfo {
         folder: folder.name.clone(),
         path: path.to_owned(),
         versions: folder.index.versions(file).len(),
-        replaced: folder.index.latest(file).replaced,
+        changed: folder.index.changed(file),
         state: state(folder.live(path)),
     }
 }
@@ -405,6 +408,8 @@ struct History {
     folder: String,
     path: String,
     state: &'static str,
+    /// Only known for a file without versions.
+    added: Option<i64>,
     live: Option<LiveInfo>,
     /// Newest first.
     versions: Vec<VersionInfo>,
@@ -426,15 +431,17 @@ async fn history(State(store): State<App>, Params(q): Params<HistoryQuery>) -> A
     with_snapshot(store, move |snapshot| {
         let (folder, file) = find_file(snapshot, &q.folder, &q.path)?;
         let live = folder.live(folder.index.path(file));
+        let versions = folder.index.versions(file);
         Ok(History {
             folder: folder.name.clone(),
             path: folder.index.path(file).to_owned(),
             state: state(live),
+            added: versions.is_empty().then(|| folder.index.changed(file)),
             live: match live {
                 Live::File { written, size } => Some(LiveInfo { written, size }),
                 _ => None,
             },
-            versions: folder.index.versions(file).iter().rev().map(Into::into).collect(),
+            versions: versions.iter().rev().map(Into::into).collect(),
         })
     })
     .await

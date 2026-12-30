@@ -7,7 +7,7 @@ openapi: 3.1.1
 info:
   title: syncthing-history
   version: '1'
-  summary: Read-only access to the file versions Syncthing keeps.
+  summary: Read-only access to synced files and the versions Syncthing keeps of them.
   description: |
     All times are Unix seconds.
 
@@ -45,7 +45,7 @@ paths:
   /recent:
     get:
       operationId: getRecent
-      summary: Replaced and deleted versions, newest first
+      summary: Added, changed and deleted files, newest first
       parameters:
         - $ref: '#/components/parameters/FolderFilter'
         - name: before
@@ -72,7 +72,7 @@ paths:
   /tree:
     get:
       operationId: getTree
-      summary: One directory level of files that have saved versions
+      summary: One directory level, including deleted files that have saved versions
       parameters:
         - $ref: '#/components/parameters/Folder'
         - name: path
@@ -81,7 +81,7 @@ paths:
           schema: { type: string, default: '' }
       responses:
         '200':
-          description: OK. A directory without saved versions is empty.
+          description: OK. A directory that does not exist is empty.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Tree' }
@@ -91,7 +91,7 @@ paths:
   /search:
     get:
       operationId: searchFiles
-      summary: Files with saved versions, by a part of their path
+      summary: Files by a part of their path, including deleted ones
       parameters:
         - $ref: '#/components/parameters/FolderFilter'
         - name: q
@@ -265,7 +265,7 @@ components:
       required: [name, files, versions, bytes, skipped, error]
       properties:
         name: { type: string }
-        files: { type: integer }
+        files: { type: integer, description: Current files, and deleted ones that have saved versions. }
         versions: { type: integer }
         bytes: { type: integer, description: Total size of all versions. }
         skipped: { type: integer, description: Entries that could not be read. }
@@ -299,20 +299,21 @@ components:
 
     RecentItem:
       type: object
-      required: [folder, path, change, next, id, replaced, written, size]
+      required: [folder, path, change, time, id, next]
       properties:
         folder: { type: string }
         path: { type: string }
         change:
           type: string
-          enum: [changed, deleted, unknown]
+          enum: [added, changed, deleted, unknown]
+          description: Only files without saved versions are known to be `added`.
+        time: { type: integer }
+        id:
+          type: [string, 'null']
+          description: Id of the version that was replaced or deleted. Null if the file was added.
         next:
           type: [string, 'null']
-          description: Id of the version that came after this one. Null if the file was deleted.
-        id: { $ref: '#/components/schemas/VersionId' }
-        replaced: { type: integer }
-        written: { type: [integer, 'null'] }
-        size: { type: integer }
+          description: Id of the version that came after it. Null if the file was deleted.
 
     Tree:
       type: object
@@ -333,16 +334,18 @@ components:
       required: [name, files]
       properties:
         name: { type: string }
-        files: { type: integer, description: Files below it that have saved versions. }
+        files: { type: integer, description: Files below it. }
 
     FileInfo:
       type: object
-      required: [folder, path, versions, replaced, state]
+      required: [folder, path, versions, changed, state]
       properties:
         folder: { type: string }
         path: { type: string }
         versions: { type: integer, description: Number of saved versions. }
-        replaced: { type: integer, description: When the newest version was replaced. }
+        changed:
+          type: integer
+          description: When the newest version was replaced, or when the file arrived if it has none.
         state: { $ref: '#/components/schemas/FileState' }
 
     SearchResult:
@@ -356,11 +359,14 @@ components:
 
     History:
       type: object
-      required: [folder, path, state, live, versions]
+      required: [folder, path, state, added, live, versions]
       properties:
         folder: { type: string }
         path: { type: string }
         state: { $ref: '#/components/schemas/FileState' }
+        added:
+          type: [integer, 'null']
+          description: When the file arrived. Null if it has saved versions.
         live:
           description: The current file. Null if it was deleted or cannot be read.
           oneOf:

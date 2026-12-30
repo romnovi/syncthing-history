@@ -57,6 +57,20 @@ test('files can be browsed by directory', async ({ page }) => {
   await expect(list(page).getByRole('link', { name: /^site/ })).toContainText('4 files');
 });
 
+test('new files are listed as added', async ({ page, isMobile }) => {
+  const added = list(page).getByRole('link', { name: 'Books to read.md' });
+  await expect(added).toHaveCount(1);
+  await expect(added).toContainText('added');
+  await added.click();
+  await expect(changes(page)).toContainText('The Left Hand of Darkness');
+  if (isMobile) await page.getByRole('link', { name: 'All versions' }).click();
+  await expect(detail(page).getByRole('region', { name: 'Versions' })).toContainText('Added ');
+  await expect(versions(page)).toHaveCount(1);
+
+  await page.getByRole('searchbox').fill('books');
+  await expect(list(page).getByRole('link')).toContainText([/Books to read\.md.*added /]);
+});
+
 test('deleted files are listed on their own', async ({ page }) => {
   await page.getByRole('link', { name: 'Deleted', exact: true }).click();
   await expect(list(page).getByRole('link')).toContainText(['Recent', 'Files', 'Deleted', 'Old idea.txt', 'index.html', 'Lease~final.txt']);
@@ -70,7 +84,7 @@ test('search filters while typing and survives a reload', async ({ page }) => {
   await page.reload();
   await expect(list(page).getByRole('link')).toContainText(['Crème brûlée.md']);
   await page.getByRole('searchbox').fill('no such file');
-  await expect(list(page)).toContainText('No files with saved versions match');
+  await expect(list(page)).toContainText('No files match');
 });
 
 test('one folder can be selected', async ({ page }) => {

@@ -70,6 +70,7 @@ async function startNode(name) {
 }
 
 async function main() {
+  const started = Math.floor(Date.now() / 1000);
   tool('network', 'create', run);
   const [source, target] = await Promise.all([startNode('source'), startNode('target')]);
 
@@ -98,9 +99,11 @@ async function main() {
       return true;
     });
   };
+  // Written long before it arrives, and never changed.
+  const added = 'dir with space/new.md';
   const names = ['notes.md', 'archive.tar.gz', '.bashrc', 'Makefile', 'dir with space/a~b.txt', 'Crème brûlée.md'];
   const each = (body) => names.map((n) => `f='${n}'; ${body}`).join('; ');
-  await sync(`mkdir -p 'dir with space'; ${each('echo one > "$f"')}`, each('grep -q one "$f"'));
+  await sync(`mkdir -p 'dir with space'; ${each('echo one > "$f"')}; echo new > '${added}'; touch -d '2020-01-01 00:00' '${added}'`, `${each('grep -q one "$f"')}; grep -q new '${added}'`);
   await sync(each('echo second > "$f"'), each('grep -q second "$f"'));
   await sleep(1100); // tags have a resolution of one second
   await sync(`${each('echo number three > "$f"')}; rm Makefile`, `grep -q three 'Crème brûlée.md'; grep -q three .bashrc; test ! -e Makefile`);
@@ -157,6 +160,14 @@ async function main() {
       }
     }
     assert.equal(versions, names.length * KEPT[id], `${id}: number of versions`);
+
+    // Syncthing's own files must not be among them.
+    assert.equal(info.folders.find((f) => f.name === id).files, names.length + 1, `${id}: number of files`);
+    const news = (await get(`recent?folder=${id}&limit=200`)).items.filter((i) => i.change === 'added');
+    assert.deepEqual(news.map((i) => i.path), [added], id);
+    const arrival = await get(`history?${new URLSearchParams({ folder: id, path: added })}`);
+    assert.equal(new Date(arrival.live.written * 1000).getUTCFullYear(), 2019, `${id}: written in Berlin's 2020`);
+    assert.ok(arrival.added >= started && arrival.added <= info.scanned, `${id}: arrived at ${arrival.added}`);
     console.log(`ok ${id}: ${names.length} files, ${versions} versions`);
   }
 }

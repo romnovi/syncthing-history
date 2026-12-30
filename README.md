@@ -1,6 +1,6 @@
 # syncthing-history
 
-A small, read-only web viewer for the file versions Syncthing keeps in `.stversions`.
+A small, read-only web viewer for your Syncthing folders and the file versions Syncthing keeps in `.stversions`.
 It shows what changed and when, like a source control history.
 
 ![A file's versions on the left and the change between two of them on the right](.github/screenshot.png)
@@ -13,8 +13,8 @@ Not affiliated with the Syncthing project.
 
 - Finds the Syncthing folders under the directories you mount. A folder inside another Syncthing folder is not
   found by itself; list it in `SCAN_DIRS`.
-- Lists recent changes and deleted files, newest first.
-- Lets you browse and search files that have saved versions.
+- Lists new, changed and deleted files, newest first.
+- Lets you browse and search all files, including deleted ones that have saved versions.
 - Shows a file's versions: when each was written, when it was replaced, and how its size changed.
 - Compares any two versions of a text file, unified or side by side, with the changed words marked.
 - Shows the text of a deleted file, and downloads any version.
@@ -49,7 +49,7 @@ Four things to get right:
 - **User.** Use the UID:GID Syncthing runs as, or the version directories cannot be read. Rootless Podman also needs
   `--userns=keep-id`.
 - **TZ.** Use Syncthing's time zone. Version names contain local time without a zone.
-- **Port.** Anyone who can open the page can read every file that has saved versions. Keep it on `127.0.0.1`, or
+- **Port.** Anyone who can open the page can read every file in the folders. Keep it on `127.0.0.1`, or
   put it behind a VPN or a reverse proxy with a login.
 - **Name.** The page opens by IP address or as `localhost`. To use another name, such as `nas.local` or the one of your
   reverse proxy, add it to `ALLOWED_HOSTS`. This stops other web sites from reading your files through your browser.
@@ -74,10 +74,14 @@ Notes=/data/notes                  the same, with a display name
 Notes=/data/notes|/versions/notes  versions kept in a separate directory
 ```
 
-## Why some edits are missing
+## What the history cannot show
 
-Syncthing saves a version only when a change arrives **from another device**. Edits made on the machine
-itself are not saved there. Run this viewer on a machine where you rarely edit, such as a home server.
+- Syncthing saves a version only when a change arrives **from another device**. Edits made on the machine itself are
+  not saved there. Run this viewer on a machine where you rarely edit, such as a home server.
+- A file is listed as added while it has no saved versions. After its first change only the change is listed.
+- The time a file was added is when it arrived on this machine. If the file system does not keep that, it is the time
+  the file was written.
+- A renamed or moved file looks like one deleted and one added file.
 
 ## Development
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getTree } from '../lib/client';
-  import { count, day, fullTime } from '../lib/format';
+  import { count, fullTime, versionsOf } from '../lib/format';
   import { href, resource } from '../lib/state.svelte';
   import FileRow from './FileRow.svelte';
 
@@ -27,14 +27,14 @@
         path={f.path}
         location={false}
         deleted={f.state === 'deleted'}
-        detail="{count(f.versions, 'version')}, {day(f.replaced)}"
-        title={fullTime(f.replaced)}
+        detail={versionsOf(f)}
+        title={fullTime(f.changed)}
       />
     {/each}
   </ul>
   {#if tree.data.truncated}
     <p class="notice">Only the first {count(tree.data.files.length, 'file')} are shown. Search to find others.</p>
   {:else if !tree.data.dirs.length && !tree.data.files.length}
-    <p class="notice">No saved versions here.</p>
+    <p class="notice">No files here.</p>
   {/if}
 {/if}

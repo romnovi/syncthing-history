@@ -30,6 +30,7 @@ export type VersionId = string;
 export type FileState = 'live' | 'deleted' | 'unknown';
 export interface FolderInfo {
   name: string;
+  /** Current files */
   files: number;
   versions: number;
   /** Total size of all versions. */
@@ -67,21 +68,26 @@ export interface VersionInfo {
   size: number;
 }
 
-export type RecentItemChange = 'changed' | 'deleted' | 'unknown';
+/**
+ * Only files without saved versions are known to be `added`.
+ */
+export type RecentItemChange = 'added' | 'changed' | 'deleted' | 'unknown';
 export interface RecentItem {
   folder: string;
   path: string;
+  /** Only files without saved versions are known to be `added`. */
   change: RecentItemChange;
+  time: number;
   /**
-     * Id of the version that came after this one. Null if the file was deleted.
+     * Id of the version that was replaced or deleted. Null if the file was added.
+     * @nullable
+     */
+  id: string | null;
+  /**
+     * Id of the version that came after it. Null if the file was deleted.
      * @nullable
      */
   next: string | null;
-  id: VersionId;
-  replaced: number;
-  /** @nullable */
-  written: number | null;
-  size: number;
 }
 
 export interface Recent {
@@ -96,7 +102,7 @@ export interface Recent {
 
 export interface TreeDir {
   name: string;
-  /** Files below it that have saved versions. */
+  /** Files below it. */
   files: number;
 }
 
@@ -105,8 +111,8 @@ export interface FileInfo {
   path: string;
   /** Number of saved versions. */
   versions: number;
-  /** When the newest version was replaced. */
-  replaced: number;
+  /** When the newest version was replaced, or when the file arrived if it has none. */
+  changed: number;
   state: FileState;
 }
 
@@ -132,6 +138,11 @@ export interface History {
   folder: string;
   path: string;
   state: FileState;
+  /**
+     * When the file arrived. Null if it has saved versions.
+     * @nullable
+     */
+  added: number | null;
   /** The current file. Null if it was deleted or cannot be read. */
   live: LiveInfo | null;
   /** Newest first. */
@@ -368,7 +379,7 @@ export const getGetRecentUrl = (params?: GetRecentParams,) => {
 }
 
 /**
- * @summary Replaced and deleted versions, newest first
+ * @summary Added, changed and deleted files, newest first
  */
 export const getRecent = async (params?: GetRecentParams, options?: Parameters<typeof request>[1]): Promise<Recent> => {
 
@@ -399,7 +410,7 @@ export const getGetTreeUrl = (params: GetTreeParams,) => {
 }
 
 /**
- * @summary One directory level of files that have saved versions
+ * @summary One directory level, including deleted files that have saved versions
  */
 export const getTree = async (params: GetTreeParams, options?: Parameters<typeof request>[1]): Promise<Tree> => {
 
@@ -430,7 +441,7 @@ export const getSearchFilesUrl = (params?: SearchFilesParams,) => {
 }
 
 /**
- * @summary Files with saved versions, by a part of their path
+ * @summary Files by a part of their path, including deleted ones
  */
 export const searchFiles = async (params?: SearchFilesParams, options?: Parameters<typeof request>[1]): Promise<SearchResult> => {
 

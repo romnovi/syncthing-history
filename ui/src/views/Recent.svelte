@@ -14,7 +14,7 @@
   let pages = 0;
   let controller = new AbortController();
 
-  const days = $derived(byDay(items, (item) => item.replaced));
+  const days = $derived(byDay(items, (item) => item.time));
 
   async function load(first: boolean) {
     controller.abort();
@@ -59,15 +59,16 @@
 {#each days as group (group.day)}
   <h2>{group.day}</h2>
   <ul>
-    {#each group.items as item (`${item.folder}/${item.path}/${item.id}`)}
+    {#each group.items as item (`${item.folder}/${item.path}/${item.id ?? ''}`)}
       <FileRow
         folder={item.folder}
         path={item.path}
+        added={item.change === 'added'}
         deleted={item.change === 'deleted'}
-        detail={time(item.replaced)}
-        title={fullTime(item.replaced)}
-        v={item.next ?? item.id}
-        from={item.next ? item.id : 'none'}
+        detail={time(item.time)}
+        title={fullTime(item.time)}
+        v={item.next ?? item.id ?? ''}
+        from={(item.next && item.id) || 'none'}
       />
     {/each}
   </ul>
@@ -79,7 +80,7 @@
   <p class="notice loading">Loading…</p>
 {:else if !items.length}
   <p class="notice">
-    {deleted ? 'No deleted files with saved versions.' : 'No saved versions yet. They appear after another device changes or deletes a file.'}
+    {deleted ? 'No deleted files with saved versions.' : 'No files yet.'}
   </p>
 {:else if next}
   <button class="more" onclick={() => load(false)}>Show older</button>

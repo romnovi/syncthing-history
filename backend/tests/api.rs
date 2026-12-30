@@ -16,7 +16,7 @@ use std::{
 };
 mod openapi;
 
-use syncthing_history::{config::Config, http, store::Store};
+use syncthing_history::{config::Config, files, http, store::Store};
 use tower::ServiceExt;
 
 struct Fixture(PathBuf);
@@ -96,7 +96,7 @@ async fn history_joins_versions_and_live_file() {
     assert_eq!(
         body,
         json!({
-            "folder": "notes", "path": "a.md", "state": "live",
+            "folder": "notes", "path": "a.md", "state": "live", "added": null,
             "live": {"written": 3000, "size": 5},
             "versions": [
                 {"id": "19700101-020000", "replaced": 7200, "written": 2000, "size": 4},
@@ -160,24 +160,24 @@ async fn recent_pages_cover_every_event_once_even_within_one_second() {
         f.file(&format!("n/.stversions/f{i}~20260101-000000.md"), "x", 1);
         f.file(&format!("n/.stversions/f{i}~20260101-00000{i}.txt"), "x", 1);
     }
-    f.file("n/f0.md", "alive", 1);
+    f.file("n/f0.md", "alive", 1).file("n/new.md", "x", 1).file("n/new.txt", "x", 1);
     let app = f.app(&[]);
     for limit in [1, 2, 3, 7, 50] {
         let (mut seen, mut before) = (Vec::new(), String::new());
         loop {
             let page = ok(&app, &format!("/api/recent?limit={limit}&before={before}")).await;
             for item in page["items"].as_array().unwrap() {
-                seen.push((-item["replaced"].as_i64().unwrap(), item["path"].as_str().unwrap().to_owned()));
+                seen.push((-item["time"].as_i64().unwrap(), item["path"].as_str().unwrap().to_owned()));
             }
             match page["next"].as_str() {
                 Some(next) => before = next.to_owned(),
                 None => break,
             }
         }
-        assert_eq!(seen.len(), 14, "limit {limit}");
+        assert_eq!(seen.len(), 16, "limit {limit}");
         assert!(seen.is_sorted(), "limit {limit}: {seen:?}");
         seen.dedup();
-        assert_eq!(seen.len(), 14, "limit {limit}");
+        assert_eq!(seen.len(), 16, "limit {limit}");
     }
 }
 
@@ -194,6 +194,60 @@ async fn recent_tells_changes_from_deletions() {
     let body = ok(&app, "/api/recent?deleted=true&folder=n").await;
     assert_eq!(column(&body["items"], "path"), ["gone.md"]);
     assert_eq!(body["next"], Value::Null);
+}
+
+#[tokio::test]
+async fn files_without_versions_are_added() {
+    let f = Fixture::new();
+    f.file("n/dir/new.md", "hello", 1000)
+        .file("n/changed.md", "x", 9)
+        .file("n/.stversions/changed~20260101-000000.md", "x", 1)
+        .file("n/.stversions/dir/gone~20260101-000000.md", "x", 1)
+        // Syncthing's own files, also in a folder within the folder.
+        .file("n/.stfolder/marker", "", 1)
+        .file("n/.stignore", "", 1)
+        .file("n/.syncthing.new.md.tmp", "", 1)
+        .file("n/dir/~syncthing~new.md.tmp", "", 1)
+        .file("n/dir/.stversions/old.md", "", 1);
+    std::os::unix::fs::symlink(f.0.join("n/dir"), f.0.join("n/link")).unwrap();
+    let created = files::created(&f.0.join("n/dir/new.md")).unwrap();
+    let app = f.app(&[]);
+
+    let folder = &ok(&app, "/api/folders").await["folders"][0];
+    assert_eq!((&folder["files"], &folder["versions"], &folder["skipped"]), (&json!(3), &json!(2), &json!(0)));
+
+    let recent = ok(&app, "/api/recent").await;
+    let mut items = recent["items"].as_array().unwrap().iter();
+    let added = items.find(|i| i["path"] == "dir/new.md").unwrap();
+    assert_eq!(
+        added,
+        &json!({"folder": "n", "path": "dir/new.md", "change": "added", "time": created, "id": null, "next": "live"})
+    );
+    assert_eq!(recent["items"].as_array().unwrap().len(), 3);
+    assert_eq!(column(&ok(&app, "/api/recent?deleted=true").await["items"], "path"), ["dir/gone.md"]);
+
+    let tree = ok(&app, "/api/tree?folder=n").await;
+    assert_eq!(tree["dirs"], json!([{"name": "dir", "files": 2}]));
+    assert_eq!(column(&tree["files"], "path"), ["changed.md"]);
+    let dir = ok(&app, "/api/tree?folder=n&path=dir").await;
+    assert_eq!(column(&dir["files"], "state"), ["deleted", "live"]);
+    assert_eq!((&dir["files"][1]["versions"], &dir["files"][1]["changed"]), (&json!(0), &json!(created)));
+    assert_eq!(column(&ok(&app, "/api/search?q=new").await["files"], "path"), ["dir/new.md"]);
+
+    let history = ok(&app, "/api/history?folder=n&path=dir/new.md").await;
+    assert_eq!((&history["added"], &history["versions"]), (&json!(created), &json!([])));
+    assert_eq!(history["live"], json!({"written": 1000, "size": 5}));
+    let text = ok(&app, "/api/diff?folder=n&path=dir/new.md&b=live").await;
+    assert_eq!(text["hunks"][0]["rows"], json!([[" ", "hello"]]));
+}
+
+#[tokio::test]
+async fn versions_kept_inside_the_folder_are_not_listed_as_files() {
+    let f = Fixture::new();
+    f.file("n/a.md", "x", 1).file("n/old/a~20260101-000000.md", "x", 1);
+    let app = f.app(&[("SCAN_DIRS", "N=$DIR/n|$DIR/n/old")]);
+    let tree = ok(&app, "/api/tree?folder=N").await;
+    assert_eq!((&tree["dirs"], column(&tree["files"], "versions")), (&json!([]), vec![&json!(1)]));
 }
 
 #[tokio::test]

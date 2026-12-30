@@ -1,4 +1,4 @@
-//! Compact in-memory list of the versions in one folder.
+//! Compact in-memory list of the files in one folder and their versions.
 //!
 //! All paths share one string and all versions share one vector, so 100k
 //! versions cost a few megabytes and no per-file allocations.
@@ -33,6 +33,7 @@ struct FileRecord {
     path_len: u32,
     first: u32,
     count: u32,
+    changed: i64,
 }
 
 /// One directory level: subdirectories with their file count, and file numbers.
@@ -42,10 +43,11 @@ pub struct Listing<'a> {
 }
 
 impl Index {
-    /// Adds a file. Paths must arrive in sorted order. Returns false if the
-    /// index is full, which takes 4 GB of paths.
+    /// Adds a file that has versions, or exists since `arrived`, or both. Paths
+    /// must come in sorted order. Returns false if the index is full, which takes
+    /// 4 GB of paths.
     #[must_use]
-    pub fn push(&mut self, dir: &str, name: &str, versions: &mut Vec<Version>) -> bool {
+    pub fn push(&mut self, dir: &str, name: &str, arrived: Option<i64>, versions: &mut Vec<Version>) -> bool {
         versions.sort_by_key(|v| (v.replaced, v.tag));
         // The same tag in the current and in the old naming style.
         versions.dedup_by_key(|v| v.tag);
@@ -57,7 +59,8 @@ impl Index {
         ) else {
             return false;
         };
-        self.files.push(FileRecord { path, path_len, first, count });
+        let changed = versions.last().map(|v| v.replaced).or(arrived).unwrap_or(UNKNOWN);
+        self.files.push(FileRecord { path, path_len, first, count, changed });
         self.text.push_str(dir);
         self.text.push_str(name);
         self.bytes += versions.iter().map(|v| v.size).sum::<u64>();
@@ -90,15 +93,16 @@ impl Index {
         &self.text[record.path as usize..][..record.path_len as usize]
     }
 
+    /// Empty for a file that has not changed since it arrived.
     pub fn versions(&self, file: usize) -> &[Version] {
         let record = self.files[file];
         &self.versions[record.first as usize..][..record.count as usize]
     }
 
-    /// The newest version. Every file in the index has at least one.
-    pub fn latest(&self, file: usize) -> &Version {
-        let record = self.files[file];
-        &self.versions[record.first as usize + record.count as usize - 1]
+    /// When the newest version was replaced. For a file without versions, when it
+    /// arrived.
+    pub fn changed(&self, file: usize) -> i64 {
+        self.files[file].changed
     }
 
     pub fn find(&self, path: &str) -> Option<usize> {

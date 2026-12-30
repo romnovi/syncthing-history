@@ -1,6 +1,6 @@
 <script lang="ts">
   import { searchFiles } from '../lib/client';
-  import { count, day, fullTime } from '../lib/format';
+  import { fullTime, versionsOf } from '../lib/format';
   import { resource } from '../lib/state.svelte';
   import FileRow from './FileRow.svelte';
 
@@ -18,11 +18,11 @@
         folder={f.folder}
         path={f.path}
         deleted={f.state === 'deleted'}
-        detail="{count(f.versions, 'version')}, {day(f.replaced)}"
-        title={fullTime(f.replaced)}
+        detail={versionsOf(f)}
+        title={fullTime(f.changed)}
       />
     {:else}
-      <li class="notice">No files with saved versions match “{q}”.</li>
+      <li class="notice">No files match “{q}”.</li>
     {/each}
   </ul>
   {#if result.data.truncated}

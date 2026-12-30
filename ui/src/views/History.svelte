@@ -72,7 +72,11 @@
 {:else if history.data}
   <div class={['history', { viewing: route.v }]}>
     <section class="versions" aria-label="Versions">
-      <p class="summary">{count(history.data.versions.length, 'saved version')}{deleted ? ', file deleted' : ''}</p>
+      <p class="summary">
+        {history.data.added === null
+          ? count(history.data.versions.length, 'saved version')
+          : `Added ${when(history.data.added)}`}{deleted ? ', file deleted' : ''}
+      </p>
       {#if history.data.state === 'unknown'}
         <p class="hint">The synced folder cannot be read, so the current file is not shown.</p>
       {/if}
@@ -87,10 +91,6 @@
           </li>
         {/each}
       </ol>
-      <p class="hint">
-        Syncthing saves a version only when another device changes the file, and removes old ones over time. Some edits
-        may be missing.
-      </p>
     </section>
 
     <section class="viewer" aria-label="Changes">

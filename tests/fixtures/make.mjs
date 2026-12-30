@@ -64,6 +64,7 @@ history('Notes', 'Recipes/Crème brûlée.md', [
   [20 * DAY, 'Cream, eggs, sugar.\n'],
   [5 * HOUR, 'Cream, eggs, sugar, vanilla.\n'],
 ]);
+history('Notes', 'Books to read.md', [[2 * HOUR, '# Books\n\n- The Left Hand of Darkness\n']]);
 history('Notes', 'Old idea.txt', [[40 * DAY, 'Maybe later.\n']], 4 * HOUR);
 
 const circle = (r, color) =>

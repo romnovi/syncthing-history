@@ -3,13 +3,15 @@
 use crate::store::{Folder, Live, Snapshot};
 use std::{cmp::Reverse, collections::BinaryHeap, fmt, str::FromStr};
 
-/// A version being replaced. Ordered newest first, then by folder and path.
+/// A version being replaced, or a file without versions being added. Ordered
+/// newest first, then by folder and path.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Event {
     time: Reverse<i64>,
     pub folder: usize,
     pub file: usize,
-    pub version: usize,
+    /// The version that was replaced; `None` if the file was added.
+    pub version: Option<usize>,
 }
 
 impl Event {
@@ -50,34 +52,40 @@ impl FromStr for Cursor {
 }
 
 /// The next `count` events, newest first. Keeps only that many in memory.
+/// `deletions_only` leaves out events that cannot be a deletion.
 pub fn events(
     snapshot: &Snapshot,
     folder: Option<usize>,
-    latest_only: bool,
+    deletions_only: bool,
     cursor: Option<Cursor>,
     count: usize,
 ) -> Vec<Event> {
     let seen = cursor.map_or(0, |c| c.seen);
     let keep = count.saturating_add(seen);
     let mut heap = BinaryHeap::new();
+    let mut offer = |event: Event| {
+        if cursor.is_some_and(|c| event.time() > c.time) {
+            return;
+        }
+        if heap.len() < keep {
+            heap.push(event);
+        } else if heap.peek().is_some_and(|worst| event < *worst) {
+            heap.pop();
+            heap.push(event);
+        }
+    };
     for (f, data) in snapshot.folders.iter().enumerate() {
         if folder.is_some_and(|wanted| wanted != f) {
             continue;
         }
         for file in 0..data.index.file_count() {
             let versions = data.index.versions(file);
-            let first = if latest_only { versions.len() - 1 } else { 0 };
+            if versions.is_empty() && !deletions_only {
+                offer(Event { time: Reverse(data.index.changed(file)), folder: f, file, version: None });
+            }
+            let first = if deletions_only { versions.len().saturating_sub(1) } else { 0 };
             for (version, v) in versions.iter().enumerate().skip(first) {
-                if cursor.is_some_and(|c| v.replaced > c.time) {
-                    continue;
-                }
-                let event = Event { time: Reverse(v.replaced), folder: f, file, version };
-                if heap.len() < keep {
-                    heap.push(event);
-                } else if heap.peek().is_some_and(|worst| event < *worst) {
-                    heap.pop();
-                    heap.push(event);
-                }
+                offer(Event { time: Reverse(v.replaced), folder: f, file, version: Some(version) });
             }
         }
     }
@@ -89,6 +97,7 @@ pub fn events(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
+    Added,
     Changed,
     Deleted,
     Unknown,
@@ -97,7 +106,8 @@ pub enum Change {
 /// What happened when this version was replaced. If a newer version exists the
 /// file lived on; otherwise the live file decides.
 pub fn change(folder: &Folder, event: &Event) -> Change {
-    if event.version + 1 < folder.index.versions(event.file).len() {
+    let Some(version) = event.version else { return Change::Added };
+    if version + 1 < folder.index.versions(event.file).len() {
         return Change::Changed;
     }
     match folder.live(folder.index.path(event.file)) {
