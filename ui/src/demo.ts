@@ -4,6 +4,9 @@
  */
 import type { Directory, FileInfo, FileList, FileVersions, Match, MatchList, Status } from './lib/client';
 import { words } from './lib/format';
+// The name of the built file contains a hash, so that a browser never combines this
+// script with a cached recording of another version.
+import recording from '../../demo/recording.json?url';
 
 interface Recording {
   /** Unix time. */
@@ -38,7 +41,7 @@ const load = window.fetch;
 
 /** Prepares a function that answers like the server. */
 async function start() {
-  const text = await (await load('./demo.json')).text();
+  const text = await (await load(recording)).text();
   const { recorded } = JSON.parse(text) as Recording;
   const age = now() - recorded;
   // Moves all times, so that the last changes are from just now.

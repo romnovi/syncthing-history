@@ -41,8 +41,8 @@ contract: image ## Check against versions made by a real Syncthing
 	node tests/contract/run.mjs
 
 demo: image ## Build the demo, which needs no server, into demo/dist
+	node demo/record.mjs demo/recording.json
 	cd ui && pnpm install && pnpm build --mode demo --outDir ../demo/dist --emptyOutDir
-	node demo/record.mjs demo/dist/demo.json
 
 clean: ## Remove build output
-	rm -rf backend/target ui/dist demo/dist
+	rm -rf backend/target ui/dist demo/dist demo/recording.json
