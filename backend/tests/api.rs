@@ -92,7 +92,7 @@ async fn history_joins_versions_and_live_file() {
         "two!",
         2000,
     );
-    let body = ok(&f.app(&[]), "/api/history?folder=notes&path=a.md").await;
+    let body = ok(&f.app(&[]), "/api/versions?folder=notes&path=a.md").await;
     assert_eq!(
         body,
         json!({
@@ -110,7 +110,7 @@ async fn history_joins_versions_and_live_file() {
 async fn trash_can_files_have_one_version_with_unknown_write_time() {
     let f = Fixture::new();
     f.file("t/.stversions/sub/a~b.txt", "x", 500);
-    let body = ok(&f.app(&[]), "/api/history?folder=t&path=sub/a~b.txt").await;
+    let body = ok(&f.app(&[]), "/api/versions?folder=t&path=sub/a~b.txt").await;
     assert_eq!(body["state"], "deleted");
     assert_eq!(body["versions"], json!([{"id": "trash", "replaced": 500, "written": null, "size": 1}]));
 }
@@ -120,7 +120,7 @@ async fn time_zone_is_applied_to_tags() {
     let f = Fixture::new();
     f.file("n/.stversions/a~20260715-120000.md", "x", 1);
     let app = f.app(&[("TZ", "Europe/Berlin")]);
-    assert_eq!(ok(&app, "/api/history?folder=n&path=a.md").await["versions"][0]["replaced"], 1_784_109_600);
+    assert_eq!(ok(&app, "/api/versions?folder=n&path=a.md").await["versions"][0]["replaced"], 1_784_109_600);
 }
 
 #[tokio::test]
@@ -132,12 +132,12 @@ async fn discovers_folders_and_reports_problems() {
         .file("plain/readme", "x", 1)
         .file("live/b.txt", "x", 1)
         .file("elsewhere/b~20260101-000000.txt", "x", 1);
-    let body = ok(&f.app(&[]), "/api/folders").await;
+    let body = ok(&f.app(&[]), "/api/status").await;
     assert_eq!(column(&body["folders"], "name"), ["deep/two", "one"]);
     assert_eq!(column(&body["folders"], "versions"), [0, 1]);
 
     let dirs = "Main=$DIR/one,Docs=$DIR/live|$DIR/elsewhere,$DIR/one,$DIR/plain,$DIR/missing";
-    let body = ok(&f.app(&[("SCAN_DIRS", dirs)]), "/api/folders").await;
+    let body = ok(&f.app(&[("SCAN_DIRS", dirs)]), "/api/status").await;
     assert_eq!(column(&body["folders"], "name"), ["Main", "Docs"]);
     let problems = body["problems"].as_array().unwrap();
     assert_eq!(problems.len(), 2, "{problems:?}");
@@ -149,7 +149,7 @@ async fn discovers_folders_and_reports_problems() {
 async fn warns_when_versions_are_in_the_future() {
     let f = Fixture::new();
     f.file("n/.stversions/a~29990101-000000.md", "x", 1);
-    let body = ok(&f.app(&[]), "/api/folders").await;
+    let body = ok(&f.app(&[]), "/api/status").await;
     assert!(body["problems"][0].as_str().unwrap().contains("TZ is UTC"));
 }
 
@@ -165,7 +165,7 @@ async fn recent_pages_cover_every_event_once_even_within_one_second() {
     for limit in [1, 2, 3, 7, 50] {
         let (mut seen, mut before) = (Vec::new(), String::new());
         loop {
-            let page = ok(&app, &format!("/api/recent?limit={limit}&before={before}")).await;
+            let page = ok(&app, &format!("/api/changes?limit={limit}&cursor={before}")).await;
             for item in page["items"].as_array().unwrap() {
                 seen.push((-item["time"].as_i64().unwrap(), item["path"].as_str().unwrap().to_owned()));
             }
@@ -189,8 +189,8 @@ async fn recent_tells_changes_from_deletions() {
         .file("n/.stversions/gone~20260101-000002.md", "x", 1)
         .file("n/.stversions/gone~20260101-000001.md", "x", 1);
     let app = f.app(&[]);
-    let body = ok(&app, "/api/recent").await;
-    assert_eq!(column(&body["items"], "change"), ["changed", "deleted", "changed"]);
+    let body = ok(&app, "/api/changes").await;
+    assert_eq!(column(&body["items"], "kind"), ["changed", "deleted", "changed"]);
     assert_eq!(body["next"], Value::Null);
 }
 
@@ -211,31 +211,31 @@ async fn files_without_versions_are_added() {
     let created = files::created(&f.0.join("n/dir/new.md")).unwrap();
     let app = f.app(&[]);
 
-    let folder = &ok(&app, "/api/folders").await["folders"][0];
+    let folder = &ok(&app, "/api/status").await["folders"][0];
     assert_eq!((&folder["files"], &folder["versions"], &folder["skipped"]), (&json!(3), &json!(2), &json!(0)));
 
-    let recent = ok(&app, "/api/recent").await;
+    let recent = ok(&app, "/api/changes").await;
     let mut items = recent["items"].as_array().unwrap().iter();
     let added = items.find(|i| i["path"] == "dir/new.md").unwrap();
     assert_eq!(
         added,
-        &json!({"folder": "n", "path": "dir/new.md", "change": "added", "time": created, "id": null, "next": "live"})
+        &json!({"folder": "n", "path": "dir/new.md", "kind": "added", "time": created, "from": null, "to": "live"})
     );
     assert_eq!(recent["items"].as_array().unwrap().len(), 3);
 
-    let tree = ok(&app, "/api/tree?folder=n&deleted=true").await;
+    let tree = ok(&app, "/api/directory?folder=n&deleted=true").await;
     assert_eq!(tree["dirs"], json!([{"name": "dir", "files": 2}]));
     assert_eq!(column(&tree["files"], "path"), ["changed.md"]);
-    let dir = ok(&app, "/api/tree?folder=n&path=dir&deleted=true").await;
+    let dir = ok(&app, "/api/directory?folder=n&path=dir&deleted=true").await;
     assert_eq!(column(&dir["files"], "state"), ["deleted", "live"]);
     assert_eq!((&dir["files"][1]["versions"], &dir["files"][1]["changed"]), (&json!(0), &json!(created)));
-    assert_eq!(column(&ok(&app, "/api/search?q=new").await["files"], "path"), ["dir/new.md"]);
+    assert_eq!(column(&ok(&app, "/api/files?q=new").await["files"], "path"), ["dir/new.md"]);
 
-    let history = ok(&app, "/api/history?folder=n&path=dir/new.md").await;
+    let history = ok(&app, "/api/versions?folder=n&path=dir/new.md").await;
     assert_eq!((&history["added"], &history["versions"]), (&json!(created), &json!([])));
     assert_eq!(history["live"], json!({"written": 1000, "size": 5}));
-    let text = ok(&app, "/api/diff?folder=n&path=dir/new.md&b=live").await;
-    assert_eq!(text["hunks"][0]["rows"], json!([[" ", "hello"]]));
+    let text = ok(&app, "/api/text?folder=n&path=dir/new.md&version=live").await;
+    assert_eq!(text["text"], json!(["hello"]));
 }
 
 #[tokio::test]
@@ -253,14 +253,14 @@ async fn leaves_out_what_syncthing_ignores() {
         .file("n/.stversions/.obsidian/app~20240101-120000.json", "", 1)
         .file("n/.stversions/logs/older~20240101-120000.log", "", 1);
     let app = f.app(&[]);
-    assert_eq!(ok(&app, "/api/folders").await["problems"], json!([]));
-    let recent = ok(&app, "/api/recent").await;
+    assert_eq!(ok(&app, "/api/status").await["problems"], json!([]));
+    let recent = ok(&app, "/api/changes").await;
     let mut paths = column(&recent["items"], "path");
     paths.sort_by_key(|path| path.as_str());
     assert_eq!(paths, ["a.md", "logs/keep.log", "shared/patterns.txt"]);
-    assert_eq!(column(&ok(&app, "/api/search/text?q=secret").await["files"], "path"), ["a.md"]);
+    assert_eq!(column(&ok(&app, "/api/matches?q=secret").await["matches"], "path"), ["a.md"]);
     for v in ["live", "20240101-120000"] {
-        let uri = format!("/api/raw?folder=n&path=.obsidian/app.json&v={v}");
+        let uri = format!("/api/content?folder=n&path=.obsidian/app.json&version={v}");
         assert_eq!(get(&app, &uri).await.0, StatusCode::NOT_FOUND);
     }
 }
@@ -270,7 +270,7 @@ async fn reports_ignore_patterns_that_cannot_be_used() {
     for (patterns, problem) in [("a\n[b", "line 2 is not valid"), ("a\n#include b", "/b: No such file")] {
         let f = Fixture::new();
         f.file("n/.stignore", patterns, 1).file("n/a", "", 1).file("n/.stversions/a~20240101-120000", "", 1);
-        let folder = &ok(&f.app(&[]), "/api/folders").await["folders"][0];
+        let folder = &ok(&f.app(&[]), "/api/status").await["folders"][0];
         assert!(folder["error"].as_str().unwrap().contains(problem), "{folder}");
         assert_eq!(folder["files"], 1);
     }
@@ -281,7 +281,7 @@ async fn versions_kept_inside_the_folder_are_not_listed_as_files() {
     let f = Fixture::new();
     f.file("n/a.md", "x", 1).file("n/old/a~20260101-000000.md", "x", 1);
     let app = f.app(&[("SCAN_DIRS", "N=$DIR/n|$DIR/n/old")]);
-    let tree = ok(&app, "/api/tree?folder=N").await;
+    let tree = ok(&app, "/api/directory?folder=N").await;
     assert_eq!((&tree["dirs"], column(&tree["files"], "versions")), (&json!([]), vec![&json!(1)]));
 }
 
@@ -290,7 +290,7 @@ async fn unmounted_live_folder_is_not_reported_as_deleted() {
     let f = Fixture::new();
     f.file("versions/a~20260101-000000.md", "x", 1);
     let app = f.app(&[("SCAN_DIRS", "N=$DIR/not-mounted|$DIR/versions")]);
-    assert_eq!(ok(&app, "/api/recent").await["items"][0]["change"], "unknown");
+    assert_eq!(ok(&app, "/api/changes").await["items"][0]["kind"], "unknown");
 }
 
 #[tokio::test]
@@ -304,10 +304,10 @@ async fn tree_lists_one_level() {
         .file("n/.stversions/a/sub/y~20260101-000000.md", "x", 1)
         .file("n/.stversions/a0~20260101-000000", "x", 1);
     let app = f.app(&[]);
-    let root = ok(&app, "/api/tree?folder=n&deleted=true").await;
+    let root = ok(&app, "/api/directory?folder=n&deleted=true").await;
     assert_eq!(root["dirs"], json!([{"name": "a-b", "files": 1}, {"name": "a", "files": 2}]));
     assert_eq!(column(&root["files"], "path"), ["a", "a0"]);
-    let sub = ok(&app, "/api/tree?folder=n&path=a&deleted=true").await;
+    let sub = ok(&app, "/api/directory?folder=n&path=a&deleted=true").await;
     assert_eq!(sub["dirs"], json!([{"name": "sub", "files": 1}]));
     assert_eq!(sub["files"][0]["path"], "a/x.md");
     assert_eq!(sub["files"][0]["versions"], 2);
@@ -323,16 +323,16 @@ async fn tree_leaves_out_deleted_files_unless_asked() {
         .file("n/.stversions/a/gone~20260101-000000", "x", 1)
         .file("n/.stversions/b/gone~20260101-000000", "x", 1);
     let app = f.app(&[]);
-    let tree = ok(&app, "/api/tree?folder=n").await;
+    let tree = ok(&app, "/api/directory?folder=n").await;
     assert_eq!(tree["dirs"], json!([{"name": "a", "files": 1}]));
     assert_eq!(column(&tree["files"], "path"), ["here"]);
-    let tree = ok(&app, "/api/tree?folder=n&deleted=true").await;
+    let tree = ok(&app, "/api/directory?folder=n&deleted=true").await;
     assert_eq!(tree["dirs"], json!([{"name": "a", "files": 2}, {"name": "b", "files": 1}]));
     assert_eq!(column(&tree["files"], "path"), ["gone", "here"]);
 
     // Without the synced folder, nothing is known to be deleted.
     let app = f.app(&[("SCAN_DIRS", "n=$DIR/missing|$DIR/n/.stversions")]);
-    assert_eq!(column(&ok(&app, "/api/tree?folder=n").await["files"], "path"), ["gone", "here"]);
+    assert_eq!(column(&ok(&app, "/api/directory?folder=n").await["files"], "path"), ["gone", "here"]);
 }
 
 #[tokio::test]
@@ -343,7 +343,7 @@ async fn search_ignores_case_and_prefers_file_names() {
         .file("n/.stversions/other~20260101-000000.md", "x", 1);
     let app = f.app(&[]);
     let find = async |q: &str| {
-        let body = ok(&app, &format!("/api/search?q={q}")).await;
+        let body = ok(&app, &format!("/api/files?q={q}")).await;
         column(&body["files"], "path").iter().map(|p| p.as_str().unwrap().to_owned()).collect::<Vec<_>>()
     };
     let word = "cr%C3%A8me"; // crème
@@ -366,35 +366,35 @@ async fn searches_inside_text_files() {
         .file("b/.stversions/gone~20260101-000000.md", "milk", 1)
         .file("b/milk.md", "only in the name", 1);
     let app = f.app(&[("MAX_DIFF_BYTES", "100")]);
-    let body = ok(&app, "/api/search/text?q=MILK").await;
+    let body = ok(&app, "/api/matches?q=MILK").await;
     assert_eq!(
-        body["files"],
+        body["matches"],
         json!([
-            {"folder": "a", "path": "notes.md", "state": "live", "id": "live", "line": 2, "text": "Oat Milk"},
-            {"folder": "a", "path": "utf16.txt", "state": "live", "id": "live", "line": 1, "text": "milk"},
-            {"folder": "b", "path": "gone.md", "state": "deleted", "id": "20260101-000001", "line": 3, "text": "milk"},
+            {"folder": "a", "path": "notes.md", "state": "live", "version": "live", "line": 2, "text": "Oat Milk"},
+            {"folder": "a", "path": "utf16.txt", "state": "live", "version": "live", "line": 1, "text": "milk"},
+            {"folder": "b", "path": "gone.md", "state": "deleted", "version": "20260101-000001", "line": 3, "text": "milk"},
         ])
     );
     assert_eq!((&body["searched"], &body["total"], &body["next"]), (&json!(6), &json!(6), &Value::Null));
 
     // What was removed since is found in the newest version that still had it.
-    let body = ok(&app, "/api/search/text?q=eggs").await;
+    let body = ok(&app, "/api/matches?q=eggs").await;
     assert_eq!(
-        body["files"],
-        json!([{"folder": "a", "path": "notes.md", "state": "live", "id": "20260101-000002", "line": 2, "text": "and eggs"}])
+        body["matches"],
+        json!([{"folder": "a", "path": "notes.md", "state": "live", "version": "20260101-000002", "line": 2, "text": "and eggs"}])
     );
-    assert_eq!(ok(&app, "/api/search/text?q=bacon").await["files"], json!([]), "not a text");
+    assert_eq!(ok(&app, "/api/matches?q=bacon").await["matches"], json!([]), "not a text");
 
     // Continues after a file, also if that file is gone.
     for after in ["0:notes.md", "0:notes.mdx"] {
-        let body = ok(&app, &format!("/api/search/text?q=milk&after={after}")).await;
-        assert_eq!(column(&body["files"], "path"), ["utf16.txt", "gone.md"], "{after}");
+        let body = ok(&app, &format!("/api/matches?q=milk&cursor={after}")).await;
+        assert_eq!(column(&body["matches"], "path"), ["utf16.txt", "gone.md"], "{after}");
         assert_eq!((&body["searched"], &body["total"]), (&json!(6), &json!(6)), "{after}");
     }
-    let body = ok(&app, "/api/search/text?q=milk&folder=b").await;
-    assert_eq!((column(&body["files"], "path"), &body["total"]), (vec![&json!("gone.md")], &json!(2)));
-    assert_eq!(ok(&app, "/api/search/text?q=%20").await["total"], 0);
-    assert_eq!(get(&app, "/api/search/text?q=x&after=junk").await.0, StatusCode::BAD_REQUEST);
+    let body = ok(&app, "/api/matches?q=milk&folder=b").await;
+    assert_eq!((column(&body["matches"], "path"), &body["total"]), (vec![&json!("gone.md")], &json!(2)));
+    assert_eq!(ok(&app, "/api/matches?q=%20").await["total"], 0);
+    assert_eq!(get(&app, "/api/matches?q=x&cursor=junk").await.0, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -407,8 +407,8 @@ async fn text_search_continues_where_a_portion_ended() {
     let app = f.app(&[]);
     let (mut paths, mut after) = (Vec::new(), String::new());
     loop {
-        let body = ok(&app, &format!("/api/search/text?q=x&after={after}")).await;
-        paths.extend(column(&body["files"], "path").iter().map(|p| p.as_str().unwrap().to_owned()));
+        let body = ok(&app, &format!("/api/matches?q=x&cursor={after}")).await;
+        paths.extend(column(&body["matches"], "path").iter().map(|p| p.as_str().unwrap().to_owned()));
         assert_eq!((&body["searched"], &body["total"]), (&json!(paths.len()), &json!(130)));
         match body["next"].as_str() {
             Some(next) => after = next.to_owned(),
@@ -426,12 +426,12 @@ async fn never_leaves_the_version_directory() {
     std::os::unix::fs::symlink(f.0.join("secret"), f.0.join("n/.stversions/link")).unwrap();
     std::os::unix::fs::symlink(f.0.join("secret/key.txt"), f.0.join("n/.stversions/key.txt")).unwrap();
     let app = f.app(&[]);
-    assert_eq!(ok(&app, "/api/folders").await["folders"][0]["files"], 1);
+    assert_eq!(ok(&app, "/api/status").await["folders"][0]["files"], 1);
     for path in ["../secret/key.txt", "link/key.txt", "key.txt", "/etc/passwd", ""] {
-        let (status, _) = get(&app, &format!("/api/history?folder=n&path={path}")).await;
+        let (status, _) = get(&app, &format!("/api/versions?folder=n&path={path}")).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
     }
-    let tree = ok(&app, "/api/tree?folder=n&path=../secret").await;
+    let tree = ok(&app, "/api/directory?folder=n&path=../secret").await;
     assert_eq!((&tree["dirs"], &tree["files"]), (&json!([]), &json!([])));
 }
 
@@ -443,7 +443,7 @@ async fn reports_an_unreadable_version_directory() {
     let dir: &Path = &f.0.join("n/.stversions");
     fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
     let is_root = fs::read_dir(dir).is_ok();
-    let body = ok(&f.app(&[]), "/api/folders").await;
+    let body = ok(&f.app(&[]), "/api/status").await;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     if !is_root {
         assert!(body["folders"][0]["error"].as_str().unwrap().contains("same user as Syncthing"));
@@ -459,16 +459,16 @@ async fn rejects_bad_requests() {
         let request = Request::get(uri).header("host", host).body(Body::empty()).unwrap();
         app.clone().oneshot(request).await.unwrap().status().as_u16()
     };
-    assert_eq!(status("nas.local:8080", "/api/folders").await, 200);
+    assert_eq!(status("nas.local:8080", "/api/status").await, 200);
     assert_eq!(status("NAS.local", "/").await, 200);
-    assert_eq!(status("evil.example", "/api/folders").await, 403);
+    assert_eq!(status("evil.example", "/api/status").await, 403);
     assert_eq!(status("evil.example", "/").await, 403);
     assert_eq!(status("evil.example", "/healthz").await, 200);
     for always in ["localhost:8080", "127.0.0.1:8080", "[::1]:8080", "192.168.1.5"] {
-        assert_eq!(status(always, "/api/folders").await, 200, "{always}");
+        assert_eq!(status(always, "/api/status").await, 200, "{always}");
     }
-    assert_eq!(status("nas.local", "/api/recent?before=junk").await, 400);
-    assert_eq!(status("nas.local", "/api/recent?folder=nope").await, 404);
+    assert_eq!(status("nas.local", "/api/changes?cursor=junk").await, 400);
+    assert_eq!(status("nas.local", "/api/changes?folder=nope").await, 404);
     assert_eq!(status("nas.local", "/api/nope").await, 404);
     assert_eq!(status("nas.local", "/nope").await, 404);
 }
@@ -477,7 +477,7 @@ async fn rejects_bad_requests() {
 async fn sends_security_and_cache_headers() {
     let f = Fixture::new();
     let app = f.app(&[]);
-    for (uri, cache) in [("/", "no-cache"), ("/api/folders", "no-store")] {
+    for (uri, cache) in [("/", "no-cache"), ("/api/status", "no-store")] {
         let response = app.clone().oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.headers()["cache-control"], cache, "{uri}");
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
@@ -497,23 +497,45 @@ async fn compares_versions_as_text() {
     let url = "/api/diff?folder=n&path=a.md";
     let info = |line_endings: &str, final_newline: bool| json!({"encoding": "UTF-8", "line_endings": line_endings, "final_newline": final_newline});
     assert_eq!(
-        ok(&app, &format!("{url}&a=20260101-000002&b=live")).await,
+        ok(&app, &format!("{url}&from=20260101-000002&to=live")).await,
         json!({
-            "kind": "text", "identical": false, "a": info("LF", false), "b": info("CRLF", true),
-            "limit": null, "added": 1, "removed": 1, "lines": 2, "truncated": false, "whole_fits": true,
-            "hunks": [{"a": 1, "b": 1, "rows": [[" ", "one"], ["-", "two"], ["+", "2"]]}],
+            "kind": "text", "identical": false, "from": info("LF", false), "to": info("CRLF", true),
+            "limit": null, "added": 1, "removed": 1, "lines": 2, "truncated": false, "unchanged_fits": true,
+            "hunks": [{"from": 1, "to": 1, "rows": [[" ", "one"], ["-", "two"], ["+", "2"]]}],
         })
     );
-    // Without an older version the content itself is returned.
-    let content = ok(&app, &format!("{url}&b=20260101-000002")).await;
-    assert_eq!(content["hunks"][0]["rows"], json!([[" ", "one"], [" ", "two"]]));
+    let whole = ok(&app, &format!("{url}&from=20260101-000001&to=20260101-000001&unchanged=true")).await;
+    assert_eq!((&whole["identical"], &whole["hunks"][0]["rows"]), (&json!(true), &json!([[" ", "one"]])));
     // Any order is allowed.
-    let back = ok(&app, &format!("{url}&a=live&b=20260101-000001")).await;
+    let back = ok(&app, &format!("{url}&from=live&to=20260101-000001")).await;
     assert_eq!((&back["added"], &back["removed"]), (&json!(0), &json!(1)));
 
-    for bad in ["&a=20260101-000009&b=live", "&b=trash", "&a=../x&b=live"] {
+    for bad in ["&from=20260101-000009&to=live", "&from=live&to=trash", "&from=../x&to=live", "&from=&to=live"] {
         assert_eq!(get(&app, &format!("{url}{bad}")).await.0, StatusCode::NOT_FOUND, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn returns_the_text_of_one_version() {
+    let f = Fixture::new();
+    let long: String = "x\n".repeat(6000);
+    f.file("n/a.md", "one\r\ntwo", 3).file("n/empty.md", "", 1).file("n/long.md", long, 1).file(
+        "n/.stversions/b~20260101-000001.png",
+        b"\x89PNG\0",
+        1,
+    );
+    let app = f.app(&[]);
+    let text = async |rest: &str| ok(&app, &format!("/api/text?folder=n&path={rest}")).await;
+    let info = json!({"encoding": "UTF-8", "line_endings": "CRLF", "final_newline": false});
+    assert_eq!(
+        text("a.md&version=live").await,
+        json!({"kind": "text", "info": info, "limit": null, "lines": 2, "first": 1, "text": ["one", "two"]})
+    );
+    assert_eq!(text("empty.md&version=live").await["text"], json!([]));
+    assert_eq!(text("b.png&version=20260101-000001").await, json!({"kind": "binary"}));
+    let part = text("long.md&version=live&line=5999").await;
+    assert_eq!((&part["lines"], &part["first"]), (&json!(6000), &json!(1001)));
+    assert_eq!(get(&app, "/api/text?folder=n&path=a.md&version=trash").await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -526,7 +548,8 @@ async fn does_not_compare_binary_or_large_files_as_text() {
         .file("n/c.txt", "y".repeat(100), 3)
         .file("n/.stversions/c~20260101-000001.txt", "y".repeat(100), 1);
     let app = f.app(&[("MAX_DIFF_BYTES", "100")]);
-    let diff = async |path: &str| ok(&app, &format!("/api/diff?folder=n&path={path}&a=20260101-000001&b=live")).await;
+    let diff =
+        async |path: &str| ok(&app, &format!("/api/diff?folder=n&path={path}&from=20260101-000001&to=live")).await;
     assert_eq!(diff("a.png").await, json!({"kind": "binary", "identical": false}));
     assert_eq!(diff("b.txt").await, json!({"kind": "too_large", "limit": 100}));
     assert_eq!(diff("c.txt").await["identical"], true);
@@ -540,23 +563,28 @@ async fn compares_the_first_part_of_large_files() {
     f.file("n/a.txt", text("new line\n", "changed"), 3)
         .file("n/.stversions/a~20260101-000001.txt", text("", "last"), 1)
         .file("n/b.txt", "a line\n".repeat(200), 3)
+        .file("n/.stversions/b~20260101-000001.txt", "a line\n", 1)
         .file("n/c.png", format!("\0PNG\n{}", "x".repeat(200)), 3)
         .file("n/.stversions/c~20260101-000001.png", "\0PNG\n", 1);
     let app = f.app(&[("MAX_DIFF_BYTES", "100")]);
-    let diff = async |rest: &str| ok(&app, &format!("/api/diff?folder=n&{rest}&b=live")).await;
+    let diff = async |rest: &str| ok(&app, &format!("/api/diff?folder=n&{rest}&from=20260101-000001&to=live")).await;
     let counts = |d: &Value| [d["limit"].clone(), d["added"].clone(), d["removed"].clone(), d["identical"].clone()];
 
-    let part = diff("path=a.txt&a=20260101-000001").await;
+    let part = diff("path=a.txt").await;
     assert_eq!(counts(&part), [json!(100), json!(1), json!(0), json!(false)]);
-    let all = diff("path=a.txt&a=20260101-000001&all=true").await;
+    let all = diff("path=a.txt&large=true").await;
     assert_eq!(counts(&all), [Value::Null, json!(2), json!(1), json!(false)]);
 
-    // One text alone. Even all of it has a limit.
-    let part = diff("path=b.txt").await;
-    assert_eq!((&part["limit"], &part["lines"]), (&json!(100), &json!(14)));
-    let all = diff("path=b.txt&all=true").await;
+    // Even that has a limit.
+    let all = diff("path=b.txt&large=true").await;
     assert_eq!((&all["limit"], &all["lines"]), (&json!(1000), &json!(142)));
-    assert_eq!(diff("path=c.png&a=20260101-000001").await, json!({"kind": "too_large", "limit": 100}));
+    let too_large = json!({"kind": "too_large", "limit": 100});
+    assert_eq!(diff("path=c.png").await, too_large);
+
+    let text = async |path: &str| ok(&app, &format!("/api/text?folder=n&path={path}&version=live")).await;
+    let part = text("b.txt").await;
+    assert_eq!((&part["limit"], &part["lines"]), (&json!(100), &json!(14)));
+    assert_eq!(text("c.png").await, too_large);
 }
 
 #[tokio::test]
@@ -575,7 +603,8 @@ async fn downloads_any_version_as_an_attachment() {
         (format!("{name}.html"), "20260101-000001", "old style", format!("{name}~20260101-000001.html")),
         ("plain.txt".into(), "trash", "trash", "plain.txt".into()),
     ] {
-        let request = Request::get(format!("/api/raw?folder=n&path={path}&v={v}")).body(Body::empty()).unwrap();
+        let request =
+            Request::get(format!("/api/content?folder=n&path={path}&version={v}")).body(Body::empty()).unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{v}");
         let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
@@ -604,12 +633,15 @@ async fn never_reads_through_symlinks() {
     fs::rename(f.0.join("n/.stversions/dir"), f.0.join("n/.stversions/moved")).unwrap();
     symlink(f.0.join("secret"), f.0.join("n/.stversions/dir")).unwrap();
     for path in ["dir/key.txt", "key.txt"] {
-        assert_eq!(ok(&app, &format!("/api/history?folder=n&path={path}")).await["state"], "deleted", "{path}");
-        for uri in [format!("/api/raw?folder=n&path={path}&v=live"), format!("/api/diff?folder=n&path={path}&b=live")] {
+        assert_eq!(ok(&app, &format!("/api/versions?folder=n&path={path}")).await["state"], "deleted", "{path}");
+        for uri in [
+            format!("/api/content?folder=n&path={path}&version=live"),
+            format!("/api/text?folder=n&path={path}&version=live"),
+        ] {
             assert_eq!(get(&app, &uri).await.0, StatusCode::NOT_FOUND, "{uri}");
         }
     }
-    let version = "/api/raw?folder=n&path=dir/key.txt&v=20260101-000000";
+    let version = "/api/content?folder=n&path=dir/key.txt&version=20260101-000000";
     assert_eq!(get(&app, version).await.0, StatusCode::NOT_FOUND);
 }
 
@@ -620,15 +652,15 @@ async fn recent_items_name_the_version_that_followed() {
         .file("n/.stversions/a~20260101-000003.md", "x", 1)
         .file("n/.stversions/a~20260101-000001.md", "x", 1)
         .file("n/.stversions/gone~20260101-000002.md", "x", 1);
-    let body = ok(&f.app(&[]), "/api/recent").await;
-    assert_eq!(column(&body["items"], "next"), [&json!("live"), &Value::Null, &json!("20260101-000003")]);
+    let body = ok(&f.app(&[]), "/api/changes").await;
+    assert_eq!(column(&body["items"], "to"), [&json!("live"), &Value::Null, &json!("20260101-000003")]);
 }
 
 #[tokio::test]
 async fn host_names_must_be_allowed_unless_opened_to_all() {
     let f = Fixture::new();
     for (hosts, name, expected) in [("", "nas.local", 403), ("*", "nas.local", 200), ("", "localhost", 200)] {
-        let request = Request::get("/api/folders").header("host", name).body(Body::empty()).unwrap();
+        let request = Request::get("/api/status").header("host", name).body(Body::empty()).unwrap();
         let response = f.app(&[("ALLOWED_HOSTS", hosts)]).oneshot(request).await.unwrap();
         assert_eq!(response.status().as_u16(), expected, "{hosts:?} {name}");
     }
@@ -640,14 +672,14 @@ async fn reports_wrong_paths_of_separate_version_directories() {
     f.file("versions/a~20260101-000000.md", "x", 1);
     fs::create_dir(f.0.join("empty")).unwrap();
     let app = f.app(&[("SCAN_DIRS", "A=$DIR/empty|$DIR/typo,B=$DIR/empty|$DIR/versions,$DIR/x,$DIR/x")]);
-    let body = ok(&app, "/api/folders").await;
+    let body = ok(&app, "/api/status").await;
     assert_eq!(column(&body["folders"], "name"), ["B"]);
     let problems: Vec<_> = body["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
     assert_eq!(problems.len(), 3, "{problems:?}");
     assert!(problems[0].contains("typo: it does not exist"));
     assert!(problems[1].contains("Cannot see any files in"));
     // An empty mount says nothing about whether files were deleted.
-    assert_eq!(ok(&app, "/api/recent").await["items"][0]["change"], "unknown");
+    assert_eq!(ok(&app, "/api/changes").await["items"][0]["kind"], "unknown");
 }
 
 #[tokio::test]
@@ -666,7 +698,7 @@ async fn reports_directories_that_cannot_be_searched() {
     };
     set(0o000);
     let is_root = fs::read_dir(f.0.join("private")).is_ok();
-    let body = ok(&f.app(&[]), "/api/folders").await;
+    let body = ok(&f.app(&[]), "/api/status").await;
     set(0o700);
     if !is_root {
         assert_eq!(column(&body["folders"], "name"), ["ok"]);
@@ -678,7 +710,7 @@ async fn reports_directories_that_cannot_be_searched() {
 async fn lists_a_version_once_when_both_naming_styles_exist() {
     let f = Fixture::new();
     f.file("n/.stversions/a~20260101-000000.txt", "x", 1).file("n/.stversions/a.txt~20260101-000000", "x", 1);
-    let body = ok(&f.app(&[]), "/api/history?folder=n&path=a.txt").await;
+    let body = ok(&f.app(&[]), "/api/versions?folder=n&path=a.txt").await;
     assert_eq!(body["versions"].as_array().unwrap().len(), 1);
 }
 
@@ -712,10 +744,10 @@ async fn every_specified_endpoint_exists() {
 async fn explains_wrong_parameters() {
     let app = Fixture::new().app(&[]);
     for (uri, reason) in [
-        ("/api/history?folder=n", "missing field `path`"),
-        ("/api/diff?folder=n&path=a", "missing field `b`"),
-        ("/api/recent?limit=many", "limit: invalid digit"),
-        ("/api/recent?before=junk", "bad cursor"),
+        ("/api/versions?folder=n", "missing field `path`"),
+        ("/api/diff?folder=n&path=a&from=live", "missing field `to`"),
+        ("/api/changes?limit=many", "limit: invalid digit"),
+        ("/api/changes?cursor=junk", "bad cursor"),
     ] {
         let (status, body) = get(&app, uri).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { getRecent, type RecentItem } from '../lib/client';
+  import { listChanges, type Change } from '../lib/client';
   import { byPeriod } from '../lib/format';
   import { near } from '../lib/near';
   import { status } from '../lib/state.svelte';
@@ -8,7 +8,7 @@
 
   const { scope }: { scope: string } = $props();
 
-  let items = $state.raw<RecentItem[]>([]);
+  let items = $state.raw<Change[]>([]);
   let next = $state<string | null>(null);
   let loading = $state(true);
   let error = $state('');
@@ -40,15 +40,15 @@
     error = '';
     try {
       let all = again ? [] : items;
-      let before = again ? '' : next;
+      let cursor = again ? '' : next;
       do {
         const limit = all.length ? 1000 : 100;
-        const page = await getRecent({ folder: scope, before: before ?? '', limit }, { signal });
+        const page = await listChanges({ folder: scope, cursor: cursor ?? '', limit }, { signal });
         all = [...all, ...page.items];
-        before = page.next;
-      } while (before && all.length < items.length);
+        cursor = page.next;
+      } while (cursor && all.length < items.length);
       items = all;
-      next = before;
+      next = cursor;
     } catch (reason) {
       if (signal.aborted) return;
       error = (reason as Error).message;

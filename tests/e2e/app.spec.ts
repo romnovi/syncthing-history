@@ -107,10 +107,10 @@ test('groups of the history open and close', { tag: '@server' }, async ({ page }
   const now = Math.floor(Date.now() / 1000);
   const items = (from: number, to: number, time: number) =>
     Array.from({ length: to - from }, (_, i) => ({
-      folder: 'Notes', path: `${from + i}.md`, change: 'changed', time, id: '20240101-120000', next: 'live',
+      folder: 'Notes', path: `${from + i}.md`, kind: 'changed', time, from: '20240101-120000', to: 'live',
     }));
-  await page.route('**/api/recent?*', (route) => {
-    const first = !new URL(route.request().url()).searchParams.get('before');
+  await page.route('**/api/changes?*', (route) => {
+    const first = !new URL(route.request().url()).searchParams.get('cursor');
     const older = [...items(200, 205, now), ...items(300, 303, now - 86_400)];
     return route.fulfill({ json: first ? { items: items(0, 200, now), next: 'older' } : { items: older, next: null } });
   });
@@ -140,7 +140,7 @@ test('groups of the history open and close', { tag: '@server' }, async ({ page }
   await expect(groups.first()).toBeInViewport();
 
   // A new scan loads as much as was there.
-  const older = page.waitForRequest(/recent\?.*before=older/);
+  const older = page.waitForRequest(/changes\?.*cursor=older/);
   await page.getByRole('button', { name: 'Rescan' }).click();
   await older;
   await expect(groups).toHaveText([/^today\s+205$/, /^yesterday\s+3$/]);
@@ -228,7 +228,7 @@ test('search filters while typing and survives a reload', async ({ page }) => {
 
 test('a search looks inside files and old versions only when asked', async ({ page }) => {
   const asked: string[] = [];
-  page.on('request', (request) => request.url().includes('/api/search/text?') && asked.push(request.url()));
+  page.on('request', (request) => request.url().includes('/api/matches?') && asked.push(request.url()));
   await page.getByRole('searchbox').fill('eggs');
   await expect(list(page)).toContainText('No file names match');
   expect(asked).toEqual([]);
@@ -310,7 +310,7 @@ test('a search inside files leaves out names', async ({ page }) => {
   await expect(list(page).getByRole('link')).toContainText(['Old idea.txt']);
   await expect(list(page).getByRole('link')).toHaveCount(1);
   const names: string[] = [];
-  page.on('request', (request) => request.url().includes('/api/search?') && names.push(request.url()));
+  page.on('request', (request) => request.url().includes('/api/files?') && names.push(request.url()));
   await page.getByRole('checkbox', { name: /Search inside/ }).check();
   await expect(list(page)).toContainText('No text file or old version contains “old idea”.');
   await expect(list(page).getByRole('link')).toHaveCount(0);
@@ -322,10 +322,10 @@ test('a search inside files leaves out names', async ({ page }) => {
 
 test('a slow search shows its progress and can be stopped', { tag: '@server' }, async ({ page }) => {
   let portions = 0;
-  await page.route('**/api/search/text?*', async (route) => {
+  await page.route('**/api/matches?*', async (route) => {
     portions++;
     await new Promise((done) => setTimeout(done, 200));
-    await route.fulfill({ json: { files: [], searched: portions * 1000, total: 50_000, next: `0:${portions}` } });
+    await route.fulfill({ json: { matches: [], searched: portions * 1000, total: 50_000, next: `0:${portions}` } });
   });
   await page.getByRole('searchbox').fill('milk');
   await page.getByRole('checkbox', { name: /Search inside/ }).check();
@@ -400,7 +400,7 @@ test('expanding unchanged lines keeps the place', async ({ page, isMobile }) => 
 
 test('scrolling while unchanged lines are loaded is not undone', { tag: '@server' }, async ({ page, isMobile }) => {
   await page.setViewportSize({ width: isMobile ? 390 : 1280, height: 420 });
-  await page.route('**/api/diff?*whole=true*', async (route) => {
+  await page.route('**/api/diff?*unchanged=true*', async (route) => {
     await new Promise((done) => setTimeout(done, 800));
     await route.continue();
   });
@@ -415,15 +415,15 @@ test('scrolling while unchanged lines are loaded is not undone', { tag: '@server
 });
 
 test('a version far down in a long list is shown', { tag: '@server' }, async ({ page }) => {
-  await page.route('**/api/history?*', async (route) => {
+  await page.route('**/api/versions?*', async (route) => {
     const answer = await (await route.fetch()).json();
     const [version] = answer.versions;
     const older = Array.from({ length: 150 }, (_, i) => ({ ...version, id: `20200101-000${String(i).padStart(3, '0')}` }));
     await route.fulfill({ json: { ...answer, versions: [...answer.versions, ...older] } });
   });
   const text = { encoding: 'UTF-8', line_endings: 'LF', final_newline: true };
-  const hunks = [{ a: 1, b: 1, rows: [['+', 'new line']] }];
-  const answer = { kind: 'text', identical: false, a: text, b: text, added: 1, removed: 0, lines: 1, limit: null, hunks, truncated: false, whole_fits: true };
+  const hunks = [{ from: 1, to: 1, rows: [['+', 'new line']] }];
+  const answer = { kind: 'text', identical: false, from: text, to: text, added: 1, removed: 0, lines: 1, limit: null, hunks, truncated: false, unchanged_fits: true };
   await page.route('**/api/diff?*', (route) => route.fulfill({ json: answer }));
   await open(page, 'Notes', 'Shopping.md', '');
   await versions(page).nth(120).getByRole('link').click();
@@ -433,11 +433,11 @@ test('a version far down in a long list is shown', { tag: '@server' }, async ({ 
 test('of large files all is compared only when asked', { tag: '@server' }, async ({ page }) => {
   const text = { encoding: 'UTF-8', line_endings: 'LF', final_newline: true };
   await page.route('**/api/diff?*', async (route) => {
-    const all = route.request().url().includes('all=true');
+    const all = route.request().url().includes('large=true');
     if (all) await new Promise((done) => setTimeout(done, 500));
-    const hunks = [{ a: 1, b: 1, rows: [['+', 'new'], ...(all ? [['+', 'far down']] : [])] }];
-    const counts = { added: hunks[0]!.rows.length, removed: 0, lines: 9000, truncated: false, whole_fits: false };
-    await route.fulfill({ json: { kind: 'text', identical: false, a: text, b: text, limit: all ? null : 2097152, hunks, ...counts } });
+    const hunks = [{ from: 1, to: 1, rows: [['+', 'new'], ...(all ? [['+', 'far down']] : [])] }];
+    const counts = { added: hunks[0]!.rows.length, removed: 0, lines: 9000, truncated: false, unchanged_fits: false };
+    await route.fulfill({ json: { kind: 'text', identical: false, from: text, to: text, limit: all ? null : 2097152, hunks, ...counts } });
   });
   await open(page, 'Notes', 'Shopping.md');
   await expect(changes(page)).toContainText('Only the first 2.1 MB of each version are compared.');
@@ -466,7 +466,7 @@ test('switching files never mixes the two', { tag: '@server' }, async ({ page, i
   await open(page, 'Notes', 'Shopping.md');
   await expect(rows(page).first()).toBeVisible();
   // As slow as a disk that has to wake up.
-  await page.route('**/api/history?*', async (route) => {
+  await page.route('**/api/versions?*', async (route) => {
     await new Promise((done) => setTimeout(done, 500));
     await route.continue();
   });
@@ -509,14 +509,14 @@ test('a change in a very long text stays visible', async ({ page }) => {
 
 test('a long history is loaded only as far as needed', { tag: '@server' }, async ({ page }) => {
   let requests = 0;
-  await page.route('**/api/recent?*', (route) => {
+  await page.route('**/api/changes?*', (route) => {
     const query = new URL(route.request().url()).searchParams;
-    const [start, count] = [Number(query.get('before')), Number(query.get('limit'))];
+    const [start, count] = [Number(query.get('cursor')), Number(query.get('limit'))];
     requests++;
     // Ten changes today, and after that a hundred per day.
     const time = (i: number) => Math.floor(Date.now() / 1000) - (i < 10 ? 0 : Math.ceil(i / 100) * 86_400);
     const items = Array.from({ length: count }, (_, i) => ({
-      folder: 'Notes', path: `${start + i}.md`, change: 'changed', time: time(start + i), id: '20240101-120000', next: 'live',
+      folder: 'Notes', path: `${start + i}.md`, kind: 'changed', time: time(start + i), from: '20240101-120000', to: 'live',
     }));
     return route.fulfill({ json: { items, next: String(start + count) } });
   });
@@ -536,12 +536,12 @@ test('a long history is loaded only as far as needed', { tag: '@server' }, async
 test('closing a very long group shows what is older', { tag: '@server' }, async ({ page }) => {
   // The changes of today, and of two months long ago.
   const ends = [12_000, 12_400, 12_500];
-  await page.route('**/api/recent?*', (route) => {
+  await page.route('**/api/changes?*', (route) => {
     const query = new URL(route.request().url()).searchParams;
-    const [start, count] = [Number(query.get('before')), Number(query.get('limit'))];
+    const [start, count] = [Number(query.get('cursor')), Number(query.get('limit'))];
     const time = (i: number) => Math.floor(Date.now() / 1000) - ends.findIndex((end) => i < end) * 400 * 86_400;
     const items = Array.from({ length: Math.min(count, ends[2]! - start) }, (_, i) => ({
-      folder: 'Notes', path: `${start + i}.md`, change: 'changed', time: time(start + i), id: '20240101-120000', next: 'live',
+      folder: 'Notes', path: `${start + i}.md`, kind: 'changed', time: time(start + i), from: '20240101-120000', to: 'live',
     }));
     return route.fulfill({ json: { items, next: start + count < ends[2]! ? String(start + count) : null } });
   });
@@ -555,7 +555,7 @@ test('closing a very long group shows what is older', { tag: '@server' }, async 
 test('a lost answer during a scan is made up for', { tag: '@server' }, async ({ page }) => {
   await expect(page.getByText(/^Scanned/)).toBeAttached();
   let requests = 0;
-  await page.route('**/api/folders', async (route) => {
+  await page.route('**/api/status', async (route) => {
     requests++;
     if (requests === 2) return route.fulfill({ body: 'not what was expected' });
     const answer = await (await route.fetch()).json();
@@ -569,7 +569,7 @@ test('a lost answer during a scan is made up for', { tag: '@server' }, async ({ 
 
 test('a repeated problem is shown', { tag: '@server' }, async ({ page }) => {
   const problem = 'Cannot read /nope: it does not exist';
-  await page.route('**/api/folders', async (route) => {
+  await page.route('**/api/status', async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...(await response.json()), problems: [problem, problem] } });
   });

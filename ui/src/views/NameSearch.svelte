@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { searchFiles } from '../lib/client';
+  import { findFiles } from '../lib/client';
   import { fullTime, versionsOf } from '../lib/format';
   import { resource } from '../lib/state.svelte';
   import FileRow from './FileRow.svelte';
 
   const { q, scope }: { q: string; scope: string } = $props();
 
-  const result = resource((options) => searchFiles({ q, folder: scope }, options));
+  const result = resource((options) => findFiles({ q, folder: scope }, options));
 </script>
 
 {#if result.error}

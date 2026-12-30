@@ -1,10 +1,10 @@
 <script lang="ts">
-  import type { RecentItem } from '../lib/client';
+  import type { Change } from '../lib/client';
   import { day, fullTime, time } from '../lib/format';
   import { near } from '../lib/near';
   import FileRow from './FileRow.svelte';
 
-  const { items, period }: { items: RecentItem[]; period: string } = $props();
+  const { items, period }: { items: Change[]; period: string } = $props();
 
   /** Thousands of rows take a moment to create, so there are more only when scrolling. */
   const STEP = 100;
@@ -12,16 +12,16 @@
 </script>
 
 <ul>
-  {#each items.slice(0, shown) as item (`${item.folder}/${item.path}/${item.id ?? ''}`)}
+  {#each items.slice(0, shown) as item (`${item.folder}/${item.path}/${item.from ?? ''}`)}
     <FileRow
       folder={item.folder}
       path={item.path}
-      added={item.change === 'added'}
-      deleted={item.change === 'deleted'}
+      added={item.kind === 'added'}
+      deleted={item.kind === 'deleted'}
       detail={['today', 'yesterday'].includes(period) ? time(item.time) : day(item.time)}
       title={fullTime(item.time)}
-      v={item.next ?? item.id ?? ''}
-      from={(item.next && item.id) || 'none'}
+      v={item.to ?? item.from ?? ''}
+      from={(item.to && item.from) || 'none'}
     />
   {/each}
   {#if shown < items.length}

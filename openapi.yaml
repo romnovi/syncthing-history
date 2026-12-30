@@ -11,47 +11,49 @@ info:
   description: |
     All times are Unix seconds.
 
-    There is no login. Requests whose `Host` is a name that is not in the
+    Requests whose `Host` is a name that is not in the
     `ALLOWED_HOSTS` setting are answered with 403 and a plain text explanation.
 
     Most requests also start a scan in the background if the index is older than
     `INDEX_TTL`. They answer from the current index and do not wait for the scan.
+
+    Folders and files are parameters and not part of the URL's path, because both
+    can contain slashes, which some reverse proxies do not pass on correctly.
   license:
     name: MIT
     identifier: MIT
 servers:
   - url: /api
+# There is no login.
+security: []
 
 paths:
-  /folders:
+  /status:
     get:
-      operationId: getFolders
+      operationId: getStatus
       summary: Folders, problems and the state of the index
       responses:
         '200':
           description: OK
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Overview' }
+              schema: { $ref: '#/components/schemas/Status' }
 
-  /rescan:
+  /scans:
     post:
-      operationId: rescan
+      operationId: startScan
       summary: Scan now, even if the index is fresh
       responses:
         '202':
-          description: The scan runs in the background. `getFolders` tells when it is done.
+          description: The scan runs in the background. `getStatus` tells when it is done.
 
-  /recent:
+  /changes:
     get:
-      operationId: getRecent
+      operationId: listChanges
       summary: Added, changed and deleted files, newest first
       parameters:
         - $ref: '#/components/parameters/FolderFilter'
-        - name: before
-          in: query
-          description: The `next` value of the previous page. Empty or missing for the first page.
-          schema: { type: string }
+        - $ref: '#/components/parameters/Cursor'
         - name: limit
           in: query
           description: Values outside the range are moved into it.
@@ -61,14 +63,14 @@ paths:
           description: OK
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Recent' }
+              schema: { $ref: '#/components/schemas/ChangeList' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /tree:
+  /directory:
     get:
-      operationId: getTree
-      summary: One directory level
+      operationId: getDirectory
+      summary: The content of one directory
       parameters:
         - $ref: '#/components/parameters/Folder'
         - name: path
@@ -84,32 +86,29 @@ paths:
           description: OK. A directory that does not exist is empty.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Tree' }
+              schema: { $ref: '#/components/schemas/Directory' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /search:
+  /files:
     get:
-      operationId: searchFiles
-      summary: Files by a part of their path, including deleted ones
+      operationId: findFiles
+      summary: Files by words in their path, including deleted ones
       parameters:
         - $ref: '#/components/parameters/FolderFilter'
-        - name: q
-          in: query
-          description: Upper and lower case are the same.
-          schema: { type: string, default: '' }
+        - $ref: '#/components/parameters/Words'
       responses:
         '200':
           description: OK
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/SearchResult' }
+              schema: { $ref: '#/components/schemas/FileList' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /search/text:
+  /matches:
     get:
-      operationId: searchText
+      operationId: findMatches
       summary: Files that have, or once had, a line that contains all words
       description: |
         Searches the current file and all its versions, newest first, and
@@ -117,30 +116,24 @@ paths:
         larger than `MAX_DIFF_BYTES`.
 
         It reads all of them, so it answers in short portions. Repeat it with
-        `after` until `next` is null.
+        `cursor` until `next` is null.
       parameters:
         - $ref: '#/components/parameters/FolderFilter'
-        - name: q
-          in: query
-          description: Upper and lower case are the same.
-          schema: { type: string, default: '' }
-        - name: after
-          in: query
-          description: The `next` value of the previous portion. Empty or missing for the first one.
-          schema: { type: string }
+        - $ref: '#/components/parameters/Words'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: OK
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/TextSearchResult' }
+              schema: { $ref: '#/components/schemas/MatchList' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
-  /history:
+  /versions:
     get:
-      operationId: getHistory
-      summary: All versions of one file
+      operationId: listVersions
+      summary: One file and all its saved versions
       parameters:
         - $ref: '#/components/parameters/Folder'
         - $ref: '#/components/parameters/Path'
@@ -149,60 +142,77 @@ paths:
           description: OK
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/History' }
+              schema: { $ref: '#/components/schemas/FileVersions' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /diff:
     get:
-      operationId: compareVersions
-      summary: The differences between two versions, or the text of one
+      operationId: getDiff
+      summary: The differences between two versions
       parameters:
         - $ref: '#/components/parameters/Folder'
         - $ref: '#/components/parameters/Path'
-        - name: a
-          in: query
-          description: Id of the older version. If empty or missing, the whole text of `b` is returned.
-          schema: { $ref: '#/components/schemas/VersionId' }
-        - name: b
+        - name: from
           in: query
           required: true
-          description: Id of the newer version.
+          description: The older version.
           schema: { $ref: '#/components/schemas/VersionId' }
-        - name: whole
+        - name: to
           in: query
-          description: Include all unchanged lines.
+          required: true
+          description: The newer version.
+          schema: { $ref: '#/components/schemas/VersionId' }
+        - name: unchanged
+          in: query
+          description: Include all unchanged lines, not only those next to a change.
           schema: { type: boolean, default: false }
-        - name: all
+        - name: large
           in: query
           description: Use up to ten times `MAX_DIFF_BYTES` of each version, instead of that size.
           schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Diff' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/Unreadable' }
+
+  /text:
+    get:
+      operationId: getText
+      summary: The text of one version
+      parameters:
+        - $ref: '#/components/parameters/Folder'
+        - $ref: '#/components/parameters/Path'
+        - $ref: '#/components/parameters/Version'
         - name: line
           in: query
-          description: Without `a`, the line to show if the text is too long to show all of it.
+          description: If the text is too long to return all of it, the part around this line is returned.
           schema: { type: integer, minimum: 0, default: 0 }
       responses:
         '200':
           description: OK
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/Comparison' }
+              schema: { $ref: '#/components/schemas/VersionText' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/Unreadable' }
 
-  /raw:
+  /content:
     get:
-      operationId: downloadVersion
-      summary: The content of one version, as a download
+      operationId: downloadContent
+      summary: The unchanged content of one version, as a download
       parameters:
         - $ref: '#/components/parameters/Folder'
         - $ref: '#/components/parameters/Path'
-        - name: v
-          in: query
-          required: true
-          schema: { $ref: '#/components/schemas/VersionId' }
+        - $ref: '#/components/parameters/Version'
       responses:
         '200':
           description: OK
@@ -223,7 +233,7 @@ components:
       name: folder
       in: query
       required: true
-      description: Name of a folder, as listed by `getFolders`.
+      description: Name of a folder, as listed by `getStatus`.
       schema: { type: string }
     FolderFilter:
       name: folder
@@ -235,6 +245,21 @@ components:
       in: query
       required: true
       description: Path of a file within the folder.
+      schema: { type: string }
+    Version:
+      name: version
+      in: query
+      required: true
+      schema: { $ref: '#/components/schemas/VersionId' }
+    Words:
+      name: q
+      in: query
+      description: Words that must all be there. Upper and lower case are the same.
+      schema: { type: string, default: '' }
+    Cursor:
+      name: cursor
+      in: query
+      description: The `next` value of the answer before. Empty or missing for the first one.
       schema: { type: string }
 
   responses:
@@ -278,7 +303,7 @@ components:
       enum: [live, deleted, unknown]
       description: '`unknown` if the synced folder itself cannot be read.'
 
-    Overview:
+    Status:
       type: object
       required: [folders, problems, scanning, scanned, scan, time_zone]
       properties:
@@ -303,7 +328,7 @@ components:
       required: [name, files, versions, bytes, skipped, error]
       properties:
         name: { type: string }
-        files: { type: integer, description: Current files, and deleted ones that have saved versions. }
+        files: { type: integer, description: 'Current files, and deleted ones that have saved versions.' }
         versions: { type: integer }
         bytes: { type: integer, description: Total size of all versions. }
         skipped: { type: integer, description: Entries that could not be read. }
@@ -322,42 +347,42 @@ components:
           description: When this content was written. Null for trash can files, which do not keep it.
         size: { type: integer }
 
-    Recent:
+    ChangeList:
       type: object
       required: [items, next]
       properties:
         items:
           type: array
-          items: { $ref: '#/components/schemas/RecentItem' }
+          items: { $ref: '#/components/schemas/Change' }
         next:
           type: [string, 'null']
-          description: Pass it as `before` to get the next page, which can be empty. Null at the end.
+          description: Pass it as `cursor` to get the next page, which can be empty. Null at the end.
 
-    RecentItem:
+    Change:
       type: object
-      required: [folder, path, change, time, id, next]
+      required: [folder, path, kind, time, from, to]
       properties:
         folder: { type: string }
         path: { type: string }
-        change:
+        kind:
           type: string
           enum: [added, changed, deleted, unknown]
           description: Only files without saved versions are known to be `added`.
         time: { type: integer }
-        id:
+        from:
           type: [string, 'null']
           description: Id of the version that was replaced or deleted. Null if the file was added.
-        next:
+        to:
           type: [string, 'null']
           description: Id of the version that came after it. Null if the file was deleted.
 
-    Tree:
+    Directory:
       type: object
       required: [dirs, files, truncated]
       properties:
         dirs:
           type: array
-          items: { $ref: '#/components/schemas/TreeDir' }
+          items: { $ref: '#/components/schemas/Subdirectory' }
         files:
           type: array
           items: { $ref: '#/components/schemas/FileInfo' }
@@ -365,7 +390,7 @@ components:
           type: boolean
           description: True if the directory has more files than are returned.
 
-    TreeDir:
+    Subdirectory:
       type: object
       required: [name, files]
       properties:
@@ -384,42 +409,42 @@ components:
           description: When the newest version was replaced, or when the file arrived if it has none.
         state: { $ref: '#/components/schemas/FileState' }
 
-    SearchResult:
+    FileList:
       type: object
       required: [files, truncated]
       properties:
         files:
           type: array
           items: { $ref: '#/components/schemas/FileInfo' }
-        truncated: { type: boolean, description: True if there are more matches. }
+        truncated: { type: boolean, description: True if there are more. }
 
-    TextSearchResult:
+    MatchList:
       type: object
-      required: [files, searched, total, next]
+      required: [matches, searched, total, next]
       properties:
-        files:
+        matches:
           type: array
-          items: { $ref: '#/components/schemas/TextMatch' }
+          items: { $ref: '#/components/schemas/Match' }
         searched: { type: integer, description: 'Number of files done, including earlier portions.' }
         total: { type: integer, description: Number of files to search. }
         next:
           type: [string, 'null']
-          description: Pass it as `after` to continue. Null at the end.
+          description: Pass it as `cursor` to continue. Null at the end.
 
-    TextMatch:
+    Match:
       type: object
-      required: [folder, path, state, id, line, text]
+      required: [folder, path, state, version, line, text]
       properties:
         folder: { type: string }
         path: { type: string }
         state: { $ref: '#/components/schemas/FileState' }
-        id:
+        version:
           description: The newest version that matches.
           $ref: '#/components/schemas/VersionId'
         line: { type: integer, description: 'Number of the first line that matches, counted from 1.' }
         text: { type: string, description: That line. A long one is cut around the match. }
 
-    History:
+    FileVersions:
       type: object
       required: [folder, path, state, added, live, versions]
       properties:
@@ -446,31 +471,27 @@ components:
         written: { type: integer }
         size: { type: integer }
 
-    Comparison:
+    Diff:
       oneOf:
-        - { $ref: '#/components/schemas/TextComparison' }
-        - { $ref: '#/components/schemas/BinaryComparison' }
+        - { $ref: '#/components/schemas/TextDiff' }
+        - { $ref: '#/components/schemas/BinaryDiff' }
         - { $ref: '#/components/schemas/TooLarge' }
       discriminator:
         propertyName: kind
         mapping:
-          text: '#/components/schemas/TextComparison'
-          binary: '#/components/schemas/BinaryComparison'
+          text: '#/components/schemas/TextDiff'
+          binary: '#/components/schemas/BinaryDiff'
           too_large: '#/components/schemas/TooLarge'
 
-    TextComparison:
+    TextDiff:
       type: object
-      required: [kind, identical, a, b, limit, added, removed, lines, hunks, truncated, whole_fits]
+      required: [kind, identical, from, to, limit, added, removed, lines, hunks, truncated, unchanged_fits]
       properties:
         kind: { type: string, const: text }
         identical: { type: boolean, description: True if both files have the same bytes. }
-        a: { $ref: '#/components/schemas/TextInfo' }
-        b: { $ref: '#/components/schemas/TextInfo' }
-        limit:
-          type: [integer, 'null']
-          description: |
-            Set if a version is so large that only its first part was used, up to this
-            size in bytes. Everything else here then describes only the first parts.
+        from: { $ref: '#/components/schemas/TextInfo' }
+        to: { $ref: '#/components/schemas/TextInfo' }
+        limit: { $ref: '#/components/schemas/Limit' }
         added: { type: integer }
         removed: { type: integer }
         lines: { type: integer, description: Number of lines in the newer text. }
@@ -478,11 +499,11 @@ components:
           type: array
           items: { $ref: '#/components/schemas/Hunk' }
         truncated: { type: boolean, description: True if `hunks` leaves out lines because of the row limit. }
-        whole_fits:
+        unchanged_fits:
           type: boolean
-          description: Whether the texts would fit within the row limit with all unchanged lines.
+          description: Whether all lines would fit within the row limit with `unchanged`.
 
-    BinaryComparison:
+    BinaryDiff:
       type: object
       description: At least one of the versions is not text.
       required: [kind, identical]
@@ -490,13 +511,52 @@ components:
         kind: { type: string, const: binary }
         identical: { type: boolean }
 
+    VersionText:
+      oneOf:
+        - { $ref: '#/components/schemas/TextContent' }
+        - { $ref: '#/components/schemas/BinaryContent' }
+        - { $ref: '#/components/schemas/TooLarge' }
+      discriminator:
+        propertyName: kind
+        mapping:
+          text: '#/components/schemas/TextContent'
+          binary: '#/components/schemas/BinaryContent'
+          too_large: '#/components/schemas/TooLarge'
+
+    TextContent:
+      type: object
+      required: [kind, info, limit, lines, first, text]
+      properties:
+        kind: { type: string, const: text }
+        info: { $ref: '#/components/schemas/TextInfo' }
+        limit: { $ref: '#/components/schemas/Limit' }
+        lines: { type: integer, description: Number of lines in the text. }
+        first: { type: integer, description: 'Number of the first line in `text`, counted from 1.' }
+        text:
+          type: array
+          description: The lines, or a part of them if there are too many.
+          items: { type: string }
+
+    BinaryContent:
+      type: object
+      description: The version is not text.
+      required: [kind]
+      properties:
+        kind: { type: string, const: binary }
+
     TooLarge:
       type: object
-      description: At least one of the versions is too large, and its first part is not lines of text.
+      description: A version is too large, and its first part is not lines of text.
       required: [kind, limit]
       properties:
         kind: { type: string, const: too_large }
-        limit: { type: integer, description: 'The largest size that is compared as a whole, in bytes.' }
+        limit: { type: integer, description: 'The largest size that is used as a whole, in bytes.' }
+
+    Limit:
+      type: [integer, 'null']
+      description: |
+        Set if a version is so large that only its first part was used, up to this
+        size in bytes. Everything else in the answer then describes only that part.
 
     TextInfo:
       type: object
@@ -513,12 +573,12 @@ components:
     Hunk:
       type: object
       description: |
-        A run of changed lines with context. `a` and `b` are the line numbers it
+        A run of changed lines with context. `from` and `to` are the line numbers it
         starts at in the older and the newer text, counted from 1.
-      required: [a, b, rows]
+      required: [from, to, rows]
       properties:
-        a: { type: integer }
-        b: { type: integer }
+        from: { type: integer }
+        to: { type: integer }
         rows:
           type: array
           items: { $ref: '#/components/schemas/Row' }

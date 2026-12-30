@@ -1,34 +1,36 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { compareVersions, type TextInfo } from '../lib/client';
-  import { gaps, sideBySide, unified, type Cell } from '../lib/diff';
+  import { getDiff, getText, type TextInfo } from '../lib/client';
+  import { gaps, sideBySide, unchanged, unified, type Cell } from '../lib/diff';
   import { bytes, count, mark, words } from '../lib/format';
   import { layout, resource, route, setLayout } from '../lib/state.svelte';
 
   interface Props {
     folder: string;
     path: string;
-    /** The older version; empty shows the content of `b` alone. */
-    a: string;
-    b: string;
+    /** The older version; empty shows the text of `to` alone. */
+    from: string;
+    to: string;
   }
-  const { folder, path, a, b }: Props = $props();
+  const { folder, path, from, to }: Props = $props();
 
   let whole = $state(false);
   /** Of large files, only the first part is compared until this is asked for. */
-  let all = $state(false);
+  let large = $state(false);
 
   const result = resource((options) =>
-    compareVersions({ folder, path, a: a === b ? '' : a, b, whole, all, line: Number(route.line) }, options),
+    from
+      ? getDiff({ folder, path, from, to, unchanged: whole, large }, options)
+      : getText({ folder, path, version: to, line: Number(route.line) }, options).then(unchanged),
   );
   const data = $derived(result.data);
   const text = $derived(data?.kind === 'text' ? data : null);
   const hidden = $derived(text ? gaps(text.hunks, text.lines) : []);
-  const split = $derived(layout.split && !!a);
+  const split = $derived(layout.split && !!from);
   let part = $state.raw<typeof data>(null);
   function compareAll() {
     part = data;
-    all = true;
+    large = true;
   }
 
   /** While searching inside files, the words are marked here too. */
@@ -115,10 +117,10 @@
   {#if lines > 0}
     <tr class="gap">
       <td colspan="4">
-        {#if text?.whole_fits}
+        {#if text?.unchanged_fits}
           <button onclick={showAll}>{count(lines, 'unchanged line')}</button>
         {:else}
-          <span>{count(lines, a ? 'unchanged line' : 'more line')}</span>
+          <span>{count(lines, from ? 'unchanged line' : 'more line')}</span>
         {/if}
       </td>
     </tr>
@@ -133,13 +135,13 @@
   <p class="notice">This file is larger than {bytes(data.limit)}, so it is not compared here. You can download it.</p>
 {:else if data.kind === 'binary'}
   <p class="notice">
-    {#if !a}This is not a text file, so it cannot be shown here. You can download it.
+    {#if !from}This is not a text file, so it cannot be shown here. You can download it.
     {:else if data.identical}The two versions are identical.
     {:else}The versions differ, but this is not a text file, so the changes cannot be shown. You can download both.{/if}
   </p>
 {:else if text}
   <div class="bar">
-    {#if a}
+    {#if from}
       <span><span class="plus">+{text.added}</span> <span class="minus">−{text.removed}</span></span>
       {#if whole}<button onclick={() => (whole = false)}>Show only changes</button>{/if}
       <fieldset class="switch">
@@ -153,23 +155,23 @@
   </div>
   {#if text.limit}
     <p class="hint">
-      {#if !a}Only the first {bytes(text.limit)} of this file are shown. You can download it.
+      {#if !from}Only the first {bytes(text.limit)} of this file are shown. You can download it.
       {:else}
         Only the first {bytes(text.limit)} of each version are compared.
-        {#if !all}<button onclick={compareAll}>Compare all</button>{:else if data === part}Comparing all…{/if}
+        {#if !large}<button onclick={compareAll}>Compare all</button>{:else if data === part}Comparing all…{/if}
       {/if}
     </p>
   {/if}
-  {#each notes(text.a, text.b) as note (note)}<p class="hint">{note}</p>{/each}
+  {#each notes(text.from, text.to) as note (note)}<p class="hint">{note}</p>{/each}
 
-  {#if a && text.identical}
+  {#if from && text.identical}
     <p class="notice">The two versions are identical.</p>
   {:else if !text.hunks.length}
-    <p class="notice">{a ? `No lines changed${text.limit ? ' in this part' : ''}.` : 'The file is empty.'}</p>
+    <p class="notice">{from ? `No lines changed${text.limit ? ' in this part' : ''}.` : 'The file is empty.'}</p>
   {:else}
     <table class={['diff', { split }]} style:--digits={String(text.lines + text.removed).length} bind:this={table}>
       <colgroup>
-        <col class="num" />{#if split}<col /><col class="num" /><col />{:else if a}<col class="num" /><col class="sign" /><col />{:else}<col />{/if}
+        <col class="num" />{#if split}<col /><col class="num" /><col />{:else if from}<col class="num" /><col class="sign" /><col />{:else}<col />{/if}
       </colgroup>
       <tbody>
         {#each text.hunks as hunk, i (i)}
@@ -181,9 +183,9 @@
           {:else}
             {#each unified(hunk) as line, row (row)}
               <tr class={{ del: line.op === '-', add: line.op === '+' }}>
-                {#if a}<td class="num">{line.a ?? ''}</td>{/if}
+                {#if from}<td class="num">{line.a ?? ''}</td>{/if}
                 <td class="num">{line.b ?? ''}</td>
-                {#if a}<td class="sign">{line.op === '-' ? '−' : line.op}</td>{/if}
+                {#if from}<td class="sign">{line.op === '-' ? '−' : line.op}</td>{/if}
                 <td class="code">{@render content(line.parts)}</td>
               </tr>
             {/each}

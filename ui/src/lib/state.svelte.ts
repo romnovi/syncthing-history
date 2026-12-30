@@ -1,4 +1,4 @@
-import { getFolders, rescan as startScan, type Overview } from './client';
+import { getStatus, startScan, type Status } from './client';
 import { formatRoute, parseRoute, type Route } from './route';
 
 export const route: Route = $state(parseRoute(location.hash));
@@ -20,7 +20,7 @@ export function replaceRoute(change: Partial<Route>) {
 }
 
 export const status = $state({
-  info: null as Overview | null,
+  info: null as Status | null,
   error: '',
   /** Goes up whenever the server has a new index; lists reload when it changes. */
   generation: 0,
@@ -73,7 +73,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 export async function checkStatus() {
   clearTimeout(timer);
   try {
-    const info = await getFolders();
+    const info = await getStatus();
     if (status.info && status.info.scan !== info.scan) status.generation++;
     status.info = info;
     status.error = '';

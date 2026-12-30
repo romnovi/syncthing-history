@@ -34,15 +34,25 @@ pub struct Changes<'a> {
     /// True when `hunks` stops at the row limit.
     pub truncated: bool,
     /// Whether the texts would fit within the limit with all unchanged lines.
-    pub whole_fits: bool,
+    pub unchanged_fits: bool,
 }
 
-/// A run of changed lines with context. `a` and `b` are the line numbers it
+/// One text alone. If it is too long to show, only a part of it.
+#[derive(Debug, Serialize)]
+pub struct Part<'a> {
+    /// Number of lines in the whole text.
+    pub lines: u32,
+    /// Number of the first line in `text`, counted from 1.
+    pub first: u32,
+    pub text: Vec<&'a str>,
+}
+
+/// A run of changed lines with context. `from` and `to` are the line numbers it
 /// starts at in the older and newer text, counted from 1.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Hunk<'a> {
-    pub a: u32,
-    pub b: u32,
+    pub from: u32,
+    pub to: u32,
     pub rows: Vec<Row<'a>>,
 }
 
@@ -70,9 +80,9 @@ fn position(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// Compares two texts. With `whole`, unchanged lines are all included.
+/// Compares two texts. With `unchanged`, all unchanged lines are included.
 /// `cut` tells which of the texts go on after their last line.
-pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool, cut: (bool, bool)) -> Changes<'a> {
+pub fn compare<'a>(a: &'a str, b: &'a str, unchanged: bool, cut: (bool, bool)) -> Changes<'a> {
     let mut input = InternedInput::default();
     input.update_before(lines(a));
     input.update_after(lines(b));
@@ -89,22 +99,22 @@ pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool, cut: (bool, bool)) -> Ch
     let (len_a, len_b) = (position(input.before.len()), position(input.after.len()));
     let line_a = |i: u32| input.interner[input.before[i as usize]];
     let line_b = |i: u32| input.interner[input.after[i as usize]];
-    let context = if whole { u32::MAX } else { CONTEXT };
+    let context = if unchanged { u32::MAX } else { CONTEXT };
 
     let removed = changes.iter().map(|c| c.before.end - c.before.start).sum();
     let mut result = Changes {
         added: changes.iter().map(|c| c.after.end - c.after.start).sum(),
         removed,
         lines: len_b,
-        whole_fits: input.after.len() + removed as usize <= MAX_ROWS,
+        unchanged_fits: input.after.len() + removed as usize <= MAX_ROWS,
         ..Changes::default()
     };
     // Changes whose context would touch or overlap are shown as one hunk.
     let groups: Vec<_> = changes.chunk_by(|x, y| y.before.start - x.before.end <= context.saturating_mul(2)).collect();
     let mut limit = Limit { left: MAX_ROWS, reached: false };
     let mut words = MAX_ALL_WORDS;
-    if groups.is_empty() && whole && len_b > 0 {
-        let mut hunk = Hunk { a: 1, b: 1, rows: Vec::new() };
+    if groups.is_empty() && unchanged && len_b > 0 {
+        let mut hunk = Hunk { from: 1, to: 1, rows: Vec::new() };
         limit.extend(&mut hunk, (0..len_b).map(|i| same(line_b(i))));
         result.hunks.push(hunk);
     }
@@ -112,7 +122,7 @@ pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool, cut: (bool, bool)) -> Ch
         let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };
         let lead = context.min(first.before.start);
         let mut pos = first.before.start - lead;
-        let mut hunk = Hunk { a: pos + 1, b: first.after.start - lead + 1, rows: Vec::new() };
+        let mut hunk = Hunk { from: pos + 1, to: first.after.start - lead + 1, rows: Vec::new() };
         for change in group {
             limit.extend(&mut hunk, (pos..change.before.start).map(|i| same(line_a(i))));
             let (removed, added) = (change.before.clone().map(line_a), change.after.clone().map(line_b));
@@ -138,13 +148,11 @@ pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool, cut: (bool, bool)) -> Ch
     result
 }
 
-/// One text alone. If it is too long to show, the part around `line`.
-pub fn single(text: &str, line: u32) -> Changes<'_> {
+/// Returns all of a text, or the part around `line` if it is too long to show.
+pub fn part(text: &str, line: u32) -> Part<'_> {
     let (all, most) = (position(lines(text).count()), position(MAX_ROWS));
     let start = line.saturating_sub(most / 2).min(all.saturating_sub(most));
-    let rows: Vec<_> = lines(text).skip(start as usize).take(MAX_ROWS).map(same).collect();
-    let hunks = if rows.is_empty() { Vec::new() } else { vec![Hunk { a: start + 1, b: start + 1, rows }] };
-    Changes { lines: all, hunks, truncated: all > most, whole_fits: all <= most, ..Changes::default() }
+    Part { lines: all, first: start + 1, text: lines(text).skip(start as usize).take(MAX_ROWS).collect() }
 }
 
 /// Finds the changed lines.
@@ -436,11 +444,11 @@ mod tests {
     #[test]
     fn says_whether_the_whole_text_can_be_shown() {
         let short = numbered(0..100, |_| None);
-        assert!(compare(&short, "", false).whole_fits);
+        assert!(compare(&short, "", false).unchanged_fits);
         let long = numbered(0..6000, |_| None);
         let changed = numbered(0..6000, |i| (i == 5900).then(|| "changed".into()));
         let result = compare(&long, &changed, false);
-        assert!(!result.whole_fits && !result.truncated);
+        assert!(!result.unchanged_fits && !result.truncated);
         assert_eq!(result.hunks.len(), 1);
     }
 
@@ -448,7 +456,7 @@ mod tests {
     fn show(changes: &Changes<'_>) -> Vec<String> {
         let mut out = Vec::new();
         for hunk in &changes.hunks {
-            out.push(format!("@ {} {}", hunk.a, hunk.b));
+            out.push(format!("@ {} {}", hunk.from, hunk.to));
             for row in &hunk.rows {
                 let part = |(i, p): (usize, &&str)| if i % 2 == 1 { format!("[{p}]") } else { (*p).to_owned() };
                 out.push(format!("{}{}", row.op, row.parts.iter().enumerate().map(part).collect::<String>()));
@@ -485,7 +493,7 @@ mod tests {
         let old = numbered(1..41, |_| None);
         let new = numbered(1..41, |i| [10, 17, 30].contains(&i).then(|| format!("LINE {i}")));
         let changes = compare(&old, &new, false);
-        let hunks: Vec<_> = changes.hunks.iter().map(|h| (h.a, h.b, h.rows.len())).collect();
+        let hunks: Vec<_> = changes.hunks.iter().map(|h| (h.from, h.to, h.rows.len())).collect();
         // 10 and 17 have exactly six lines in between, so they touch.
         assert_eq!(hunks, [(7, 7, 3 + 2 + 6 + 2 + 3), (27, 27, 3 + 2 + 3)]);
         let whole = compare(&old, &new, true);
@@ -498,7 +506,7 @@ mod tests {
         let old = numbered(1..21, |_| None);
         let new = format!("new 1\nnew 2\n{}", numbered(1..21, |i| (i == 15).then(|| "changed".into())));
         let changes = compare(&old, &new, false);
-        assert_eq!(changes.hunks.iter().map(|h| (h.a, h.b)).collect::<Vec<_>>(), [(1, 1), (12, 14)]);
+        assert_eq!(changes.hunks.iter().map(|h| (h.from, h.to)).collect::<Vec<_>>(), [(1, 1), (12, 14)]);
     }
 
     #[test]
@@ -583,7 +591,7 @@ mod tests {
         for (op, text) in [('-', &old), ('+', &new)] {
             let mut shown = 0;
             for hunk in &changes.hunks {
-                let first = if op == '-' { hunk.a } else { hunk.b } as usize - 1;
+                let first = if op == '-' { hunk.from } else { hunk.to } as usize - 1;
                 let rows = hunk.rows.iter().filter(|r| r.op == op || r.op == ' ');
                 for (row, line) in rows.zip(lines(text).skip(first)) {
                     assert_eq!(row.parts.concat(), line);
@@ -617,14 +625,13 @@ mod tests {
     fn shows_the_part_around_a_line() {
         let text = numbered(1..20_001, |_| None);
         for (line, first) in [(0, 1), (2000, 1), (12_000, 9501), (19_999, 15_001), (99_999, 15_001)] {
-            let result = single(&text, line);
-            assert_eq!((result.lines, result.truncated, result.whole_fits), (20_000, true, false));
-            assert_eq!((result.hunks[0].a, result.hunks[0].b, result.hunks[0].rows.len()), (first, first, MAX_ROWS));
-            assert_eq!(result.hunks[0].rows[0].parts, [format!("line {first}")]);
+            let part = part(&text, line);
+            assert_eq!((part.lines, part.first, part.text.len()), (20_000, first, MAX_ROWS));
+            assert_eq!(part.text[0], format!("line {first}"));
         }
-        let short = single("x\ny\n", 2);
-        assert_eq!((short.hunks[0].rows.len(), short.truncated, short.whole_fits), (2, false, true));
-        assert_eq!(single("", 0).hunks, []);
+        let short = part("x\ny\n", 2);
+        assert_eq!((short.lines, short.first, short.text), (2, 1, vec!["x", "y"]));
+        assert_eq!(part("", 0).text, Vec::<&str>::new());
     }
 
     #[test]

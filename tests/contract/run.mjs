@@ -120,7 +120,7 @@ async function main() {
   const base = url(viewer, '8080');
   const get = (path) => fetch(`${base}/api/${path}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`${path}: ${r.status}`))));
   const info = await until('the viewer', async () => {
-    const body = await get('folders');
+    const body = await get('status');
     return body.scanned && body;
   });
   assert.deepEqual(info.problems, []);
@@ -132,7 +132,7 @@ async function main() {
     let versions = 0;
     for (const name of names) {
       const query = new URLSearchParams({ folder: id, path: name });
-      const ours = await get(`history?${query}`);
+      const ours = await get(`versions?${query}`);
       assert.equal(ours.state, name === 'Makefile' ? 'deleted' : 'live', `${id}: ${name}`);
       const seconds = (text) => Math.floor(Date.parse(text) / 1000);
       // Syncthing leaves trash can files with a tilde out of its list; we show them.
@@ -149,13 +149,13 @@ async function main() {
 
       // The content behind each entry, which also proves that the file is found.
       const contents = await Promise.all(
-        ours.versions.map(({ id: v }) => fetch(`${base}/api/raw?${query}&v=${v}`).then((r) => r.text())),
+        ours.versions.map(({ id }) => fetch(`${base}/api/content?${query}&version=${id}`).then((r) => r.text())),
       );
       const history = ['second\n', 'one\n'];
       if (id === 'simple') assert.deepEqual(contents, history, `${id}: ${name}`);
       else assert.ok(contents.length === 1 && history.includes(contents[0]), `${id}: ${name}: ${contents}`);
       if (name !== 'Makefile') {
-        const diff = await get(`diff?${query}&a=${ours.versions[0].id}&b=live`);
+        const diff = await get(`diff?${query}&from=${ours.versions[0].id}&to=live`);
         assert.deepEqual(diff.hunks[0].rows, [['-', contents[0].trim()], ['+', 'number three']], `${id}: ${name}`);
       }
     }
@@ -163,9 +163,9 @@ async function main() {
 
     // Syncthing's own files must not be among them.
     assert.equal(info.folders.find((f) => f.name === id).files, names.length + 1, `${id}: number of files`);
-    const news = (await get(`recent?folder=${id}&limit=200`)).items.filter((i) => i.change === 'added');
+    const news = (await get(`changes?folder=${id}&limit=200`)).items.filter((i) => i.kind === 'added');
     assert.deepEqual(news.map((i) => i.path), [added], id);
-    const arrival = await get(`history?${new URLSearchParams({ folder: id, path: added })}`);
+    const arrival = await get(`versions?${new URLSearchParams({ folder: id, path: added })}`);
     assert.equal(new Date(arrival.live.written * 1000).getUTCFullYear(), 2019, `${id}: written in Berlin's 2020`);
     assert.ok(arrival.added >= started && arrival.added <= info.scanned, `${id}: arrived at ${arrival.added}`);
     console.log(`ok ${id}: ${names.length} files, ${versions} versions`);

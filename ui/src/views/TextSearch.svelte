@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { searchText, type TextMatch } from '../lib/client';
+  import { findMatches, type Match } from '../lib/client';
   import { count, mark } from '../lib/format';
   import FileRow from './FileRow.svelte';
 
@@ -7,21 +7,21 @@
 
   const LIMIT = 100;
 
-  let files = $state.raw<TextMatch[]>([]);
+  let matches = $state.raw<Match[]>([]);
   let progress = $state.raw({ searched: 0, total: 0 });
   let running = $state(true);
   let error = $state('');
 
   /** The server searches a portion per request, and stops when nobody asks for the next. */
   async function run(signal: AbortSignal) {
-    let after = '';
+    let cursor = '';
     try {
       do {
-        const portion = await searchText({ q, folder: scope, after }, { signal });
-        files = [...files, ...portion.files];
+        const portion = await findMatches({ q, folder: scope, cursor }, { signal });
+        matches = [...matches, ...portion.matches];
         progress = portion;
-        after = portion.next ?? '';
-      } while (after && files.length < LIMIT);
+        cursor = portion.next ?? '';
+      } while (cursor && matches.length < LIMIT);
     } catch (reason) {
       if (signal.aborted) return;
       error = (reason as Error).message;
@@ -37,17 +37,17 @@
 </script>
 
 <ul>
-  {#each files as f, i (i)}
+  {#each matches as m, i (i)}
     <FileRow
-      folder={f.folder}
-      path={f.path}
-      excerpt={mark(f.text, q)}
-      old={f.id !== 'live' && f.state !== 'deleted'}
-      deleted={f.state === 'deleted'}
-      detail="line {f.line.toLocaleString('en')}"
-      v={f.id}
+      folder={m.folder}
+      path={m.path}
+      excerpt={mark(m.text, q)}
+      old={m.version !== 'live' && m.state !== 'deleted'}
+      deleted={m.state === 'deleted'}
+      detail="line {m.line.toLocaleString('en')}"
+      v={m.version}
       from="none"
-      line={String(f.line)}
+      line={String(m.line)}
     />
   {/each}
 </ul>
@@ -58,8 +58,8 @@
     <progress max={progress.total || 1} value={progress.searched} aria-label="Searching inside files"></progress>
     {progress.searched.toLocaleString('en')} of {count(progress.total, 'file')} searched
   </p>
-{:else if files.length >= LIMIT}
-  <p class="notice">Only the first {files.length} files are shown. Add a word to find fewer.</p>
-{:else if !files.length}
+{:else if matches.length >= LIMIT}
+  <p class="notice">Only the first {matches.length} files are shown. Add a word to find fewer.</p>
+{:else if !matches.length}
   <p class="notice">No text file or old version contains “{q}”.</p>
 {/if}

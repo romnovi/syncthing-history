@@ -4,11 +4,14 @@
  * syncthing-history
  * All times are Unix seconds.
  *
- * There is no login. Requests whose `Host` is a name that is not in the
+ * Requests whose `Host` is a name that is not in the
  * `ALLOWED_HOSTS` setting are answered with 403 and a plain text explanation.
  *
  * Most requests also start a scan in the background if the index is older than
  * `INDEX_TTL`. They answer from the current index and do not wait for the scan.
+ *
+ * Folders and files are parameters and not part of the URL's path, because both
+ * can contain slashes, which some reverse proxies do not pass on correctly.
  *
  * OpenAPI spec version: 1
  */
@@ -30,7 +33,7 @@ export type VersionId = string;
 export type FileState = 'live' | 'deleted' | 'unknown';
 export interface FolderInfo {
   name: string;
-  /** Current files */
+  /** Current files, and deleted ones that have saved versions. */
   files: number;
   versions: number;
   /** Total size of all versions. */
@@ -41,7 +44,7 @@ export interface FolderInfo {
   error: string | null;
 }
 
-export interface Overview {
+export interface Status {
   folders: FolderInfo[];
   /** Messages for the user about the setup. */
   problems: string[];
@@ -71,35 +74,35 @@ export interface VersionInfo {
 /**
  * Only files without saved versions are known to be `added`.
  */
-export type RecentItemChange = 'added' | 'changed' | 'deleted' | 'unknown';
-export interface RecentItem {
+export type ChangeKind = 'added' | 'changed' | 'deleted' | 'unknown';
+export interface Change {
   folder: string;
   path: string;
   /** Only files without saved versions are known to be `added`. */
-  change: RecentItemChange;
+  kind: ChangeKind;
   time: number;
   /**
      * Id of the version that was replaced or deleted. Null if the file was added.
      * @nullable
      */
-  id: string | null;
+  from: string | null;
   /**
      * Id of the version that came after it. Null if the file was deleted.
      * @nullable
      */
-  next: string | null;
+  to: string | null;
 }
 
-export interface Recent {
-  items: RecentItem[];
+export interface ChangeList {
+  items: Change[];
   /**
-     * Pass it as `before` to get the next page, which can be empty. Null at the end.
+     * Pass it as `cursor` to get the next page, which can be empty. Null at the end.
      * @nullable
      */
   next: string | null;
 }
 
-export interface TreeDir {
+export interface Subdirectory {
   name: string;
   /** Files below it. */
   files: number;
@@ -115,39 +118,39 @@ export interface FileInfo {
   state: FileState;
 }
 
-export interface Tree {
-  dirs: TreeDir[];
+export interface Directory {
+  dirs: Subdirectory[];
   files: FileInfo[];
   /** True if the directory has more files than are returned. */
   truncated: boolean;
 }
 
-export interface SearchResult {
+export interface FileList {
   files: FileInfo[];
-  /** True if there are more matches. */
+  /** True if there are more. */
   truncated: boolean;
 }
 
-export interface TextMatch {
+export interface Match {
   folder: string;
   path: string;
   state: FileState;
   /** The newest version that matches. */
-  id: VersionId;
+  version: VersionId;
   /** Number of the first line that matches, counted from 1. */
   line: number;
   /** That line. A long one is cut around the match. */
   text: string;
 }
 
-export interface TextSearchResult {
-  files: TextMatch[];
+export interface MatchList {
+  matches: Match[];
   /** Number of files done, including earlier portions. */
   searched: number;
   /** Number of files to search. */
   total: number;
   /**
-     * Pass it as `after` to continue. Null at the end.
+     * Pass it as `cursor` to continue. Null at the end.
      * @nullable
      */
   next: string | null;
@@ -158,7 +161,7 @@ export interface LiveInfo {
   size: number;
 }
 
-export interface History {
+export interface FileVersions {
   folder: string;
   path: string;
   state: FileState;
@@ -173,7 +176,7 @@ export interface History {
   versions: VersionInfo[];
 }
 
-export type TextComparisonKind = 'text';
+export type TextDiffKind = 'text';
 /**
  * `none` for a single line.
  */
@@ -189,6 +192,13 @@ export interface TextInfo {
 }
 
 /**
+ * Set if a version is so large that only its first part was used, up to this
+ * size in bytes. Everything else in the answer then describes only that part.
+ * @nullable
+ */
+export type Limit = number | null;
+
+/**
  * Unchanged, removed or added.
  */
 export type RowOp = ' ' | '-' | '+';
@@ -200,27 +210,22 @@ export type RowOp = ' ' | '-' | '+';
 export type Row = [RowOp, ...string[]];
 
 /**
- * A run of changed lines with context. `a` and `b` are the line numbers it
+ * A run of changed lines with context. `from` and `to` are the line numbers it
  * starts at in the older and the newer text, counted from 1.
  */
 export interface Hunk {
-  a: number;
-  b: number;
+  from: number;
+  to: number;
   rows: Row[];
 }
 
-export interface TextComparison {
-  kind: TextComparisonKind;
+export interface TextDiff {
+  kind: TextDiffKind;
   /** True if both files have the same bytes. */
   identical: boolean;
-  a: TextInfo;
-  b: TextInfo;
-  /**
-     * Set if a version is so large that only its first part was used, up to this
-     * size in bytes. Everything else here then describes only the first parts.
-     * @nullable
-     */
-  limit: number | null;
+  from: TextInfo;
+  to: TextInfo;
+  limit: Limit | null;
   added: number;
   removed: number;
   /** Number of lines in the newer text. */
@@ -228,30 +233,53 @@ export interface TextComparison {
   hunks: Hunk[];
   /** True if `hunks` leaves out lines because of the row limit. */
   truncated: boolean;
-  /** Whether the texts would fit within the row limit with all unchanged lines. */
-  whole_fits: boolean;
+  /** Whether all lines would fit within the row limit with `unchanged`. */
+  unchanged_fits: boolean;
 }
 
-export type BinaryComparisonKind = 'binary';
+export type BinaryDiffKind = 'binary';
 /**
  * At least one of the versions is not text.
  */
-export interface BinaryComparison {
-  kind: BinaryComparisonKind;
+export interface BinaryDiff {
+  kind: BinaryDiffKind;
   identical: boolean;
 }
 
 export type TooLargeKind = 'too_large';
 /**
- * At least one of the versions is too large, and its first part is not lines of text.
+ * A version is too large, and its first part is not lines of text.
  */
 export interface TooLarge {
   kind: TooLargeKind;
-  /** The largest size that is compared as a whole, in bytes. */
+  /** The largest size that is used as a whole, in bytes. */
   limit: number;
 }
 
-export type Comparison = TextComparison | BinaryComparison | TooLarge;
+export type Diff = TextDiff | BinaryDiff | TooLarge;
+
+export type TextContentKind = 'text';
+export interface TextContent {
+  kind: TextContentKind;
+  info: TextInfo;
+  limit: Limit | null;
+  /** Number of lines in the text. */
+  lines: number;
+  /** Number of the first line in `text`, counted from 1. */
+  first: number;
+  /** The lines, or a part of them if there are too many. */
+  text: string[];
+}
+
+export type BinaryContentKind = 'binary';
+/**
+ * The version is not text.
+ */
+export interface BinaryContent {
+  kind: BinaryContentKind;
+}
+
+export type VersionText = TextContent | BinaryContent | TooLarge;
 
 /**
  * A parameter is missing or invalid.
@@ -274,7 +302,7 @@ export type NotFoundResponse = ApiError;
 export type UnreadableResponse = ApiError;
 
 /**
- * Name of a folder, as listed by `getFolders`.
+ * Name of a folder, as listed by `getStatus`.
  */
 export type FolderParameter = string;
 
@@ -288,11 +316,23 @@ export type FolderFilterParameter = string;
  */
 export type PathParameter = string;
 
-export type GetRecentParams = {
+export type VersionParameter = VersionId;
+
+/**
+ * Words that must all be there. Upper and lower case are the same.
+ */
+export type WordsParameter = string;
+
+/**
+ * The `next` value of the answer before. Empty or missing for the first one.
+ */
+export type CursorParameter = string;
+
+export type ListChangesParams = {
   /** Name of a folder. Empty or missing includes all folders. */
   folder?: FolderFilterParameter;
-  /** The `next` value of the previous page. Empty or missing for the first page. */
-  before?: string;
+  /** The `next` value of the answer before. Empty or missing for the first one. */
+  cursor?: CursorParameter;
   /**
    * Values outside the range are moved into it.
    * @minimum 1
@@ -301,8 +341,8 @@ export type GetRecentParams = {
   limit?: number;
 };
 
-export type GetTreeParams = {
-  /** Name of a folder, as listed by `getFolders`. */
+export type GetDirectoryParams = {
+  /** Name of a folder, as listed by `getStatus`. */
   folder: FolderParameter;
   /** Directory within the folder. Empty for the folder itself. */
   path?: string;
@@ -310,71 +350,87 @@ export type GetTreeParams = {
   deleted?: boolean;
 };
 
-export type SearchFilesParams = {
+export type FindFilesParams = {
   /** Name of a folder. Empty or missing includes all folders. */
   folder?: FolderFilterParameter;
-  /** Upper and lower case are the same. */
-  q?: string;
+  /** Words that must all be there. Upper and lower case are the same. */
+  q?: WordsParameter;
 };
 
-export type SearchTextParams = {
+export type FindMatchesParams = {
   /** Name of a folder. Empty or missing includes all folders. */
   folder?: FolderFilterParameter;
-  /** Upper and lower case are the same. */
-  q?: string;
-  /** The `next` value of the previous portion. Empty or missing for the first one. */
-  after?: string;
+  /** Words that must all be there. Upper and lower case are the same. */
+  q?: WordsParameter;
+  /** The `next` value of the answer before. Empty or missing for the first one. */
+  cursor?: CursorParameter;
 };
 
-export type GetHistoryParams = {
-  /** Name of a folder, as listed by `getFolders`. */
+export type ListVersionsParams = {
+  /** Name of a folder, as listed by `getStatus`. */
   folder: FolderParameter;
   /** Path of a file within the folder. */
   path: PathParameter;
 };
 
-export type CompareVersionsParams = {
-  /** Name of a folder, as listed by `getFolders`. */
+export type GetDiffParams = {
+  /** Name of a folder, as listed by `getStatus`. */
   folder: FolderParameter;
   /** Path of a file within the folder. */
   path: PathParameter;
-  /** Id of the older version. If empty or missing, the whole text of `b` is returned. */
-  a?: VersionId;
-  /** Id of the newer version. */
-  b: VersionId;
-  /** Include all unchanged lines. */
-  whole?: boolean;
+  /** The older version. */
+  from: VersionId;
+  /** The newer version. */
+  to: VersionId;
+  /** Include all unchanged lines, not only those next to a change. */
+  unchanged?: boolean;
   /** Use up to ten times `MAX_DIFF_BYTES` of each version, instead of that size. */
-  all?: boolean;
+  large?: boolean;
+};
+
+export type GetTextParams = {
+  /** Name of a folder, as listed by `getStatus`. */
+  folder: FolderParameter;
+  /** Path of a file within the folder. */
+  path: PathParameter;
   /**
-   * Without `a`, the line to show if the text is too long to show all of it.
+   * `live` for the current file, `trash` for a version kept by trash can
+   * versioning, otherwise the time in the name of the version.
+   */
+  version: VersionParameter;
+  /**
+   * If the text is too long to return all of it, the part around this line is returned.
    * @minimum 0
    */
   line?: number;
 };
 
-export type DownloadVersionParams = {
-  /** Name of a folder, as listed by `getFolders`. */
+export type DownloadContentParams = {
+  /** Name of a folder, as listed by `getStatus`. */
   folder: FolderParameter;
   /** Path of a file within the folder. */
   path: PathParameter;
-  v: VersionId;
+  /**
+   * `live` for the current file, `trash` for a version kept by trash can
+   * versioning, otherwise the time in the name of the version.
+   */
+  version: VersionParameter;
 };
 
-export const getGetFoldersUrl = () => {
+export const getGetStatusUrl = () => {
 
 
 
 
-  return `api/folders`
+  return `api/status`
 }
 
 /**
  * @summary Folders, problems and the state of the index
  */
-export const getFolders = async ( options?: Parameters<typeof request>[1]): Promise<Overview> => {
+export const getStatus = async ( options?: Parameters<typeof request>[1]): Promise<Status> => {
 
-  return request<Overview>(getGetFoldersUrl(),
+  return request<Status>(getGetStatusUrl(),
   {
     ...options,
     method: 'GET'
@@ -385,20 +441,20 @@ export const getFolders = async ( options?: Parameters<typeof request>[1]): Prom
 
 
 
-export const getRescanUrl = () => {
+export const getStartScanUrl = () => {
 
 
 
 
-  return `api/rescan`
+  return `api/scans`
 }
 
 /**
  * @summary Scan now, even if the index is fresh
  */
-export const rescan = async ( options?: Parameters<typeof request>[1]): Promise<void> => {
+export const startScan = async ( options?: Parameters<typeof request>[1]): Promise<void> => {
 
-  return request<void>(getRescanUrl(),
+  return request<void>(getStartScanUrl(),
   {
     ...options,
     method: 'POST'
@@ -409,7 +465,7 @@ export const rescan = async ( options?: Parameters<typeof request>[1]): Promise<
 
 
 
-export const getGetRecentUrl = (params?: GetRecentParams,) => {
+export const getListChangesUrl = (params?: ListChangesParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -421,15 +477,15 @@ export const getGetRecentUrl = (params?: GetRecentParams,) => {
 
   const stringifiedParams = normalizedParams.toString();
 
-  return stringifiedParams.length > 0 ? `api/recent?${stringifiedParams}` : `api/recent`
+  return stringifiedParams.length > 0 ? `api/changes?${stringifiedParams}` : `api/changes`
 }
 
 /**
  * @summary Added, changed and deleted files, newest first
  */
-export const getRecent = async (params?: GetRecentParams, options?: Parameters<typeof request>[1]): Promise<Recent> => {
+export const listChanges = async (params?: ListChangesParams, options?: Parameters<typeof request>[1]): Promise<ChangeList> => {
 
-  return request<Recent>(getGetRecentUrl(params),
+  return request<ChangeList>(getListChangesUrl(params),
   {
     ...options,
     method: 'GET'
@@ -440,7 +496,7 @@ export const getRecent = async (params?: GetRecentParams, options?: Parameters<t
 
 
 
-export const getGetTreeUrl = (params: GetTreeParams,) => {
+export const getGetDirectoryUrl = (params: GetDirectoryParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -452,15 +508,15 @@ export const getGetTreeUrl = (params: GetTreeParams,) => {
 
   const stringifiedParams = normalizedParams.toString();
 
-  return stringifiedParams.length > 0 ? `api/tree?${stringifiedParams}` : `api/tree`
+  return stringifiedParams.length > 0 ? `api/directory?${stringifiedParams}` : `api/directory`
 }
 
 /**
- * @summary One directory level
+ * @summary The content of one directory
  */
-export const getTree = async (params: GetTreeParams, options?: Parameters<typeof request>[1]): Promise<Tree> => {
+export const getDirectory = async (params: GetDirectoryParams, options?: Parameters<typeof request>[1]): Promise<Directory> => {
 
-  return request<Tree>(getGetTreeUrl(params),
+  return request<Directory>(getGetDirectoryUrl(params),
   {
     ...options,
     method: 'GET'
@@ -471,7 +527,7 @@ export const getTree = async (params: GetTreeParams, options?: Parameters<typeof
 
 
 
-export const getSearchFilesUrl = (params?: SearchFilesParams,) => {
+export const getFindFilesUrl = (params?: FindFilesParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -483,15 +539,15 @@ export const getSearchFilesUrl = (params?: SearchFilesParams,) => {
 
   const stringifiedParams = normalizedParams.toString();
 
-  return stringifiedParams.length > 0 ? `api/search?${stringifiedParams}` : `api/search`
+  return stringifiedParams.length > 0 ? `api/files?${stringifiedParams}` : `api/files`
 }
 
 /**
- * @summary Files by a part of their path, including deleted ones
+ * @summary Files by words in their path, including deleted ones
  */
-export const searchFiles = async (params?: SearchFilesParams, options?: Parameters<typeof request>[1]): Promise<SearchResult> => {
+export const findFiles = async (params?: FindFilesParams, options?: Parameters<typeof request>[1]): Promise<FileList> => {
 
-  return request<SearchResult>(getSearchFilesUrl(params),
+  return request<FileList>(getFindFilesUrl(params),
   {
     ...options,
     method: 'GET'
@@ -502,7 +558,7 @@ export const searchFiles = async (params?: SearchFilesParams, options?: Paramete
 
 
 
-export const getSearchTextUrl = (params?: SearchTextParams,) => {
+export const getFindMatchesUrl = (params?: FindMatchesParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -514,7 +570,7 @@ export const getSearchTextUrl = (params?: SearchTextParams,) => {
 
   const stringifiedParams = normalizedParams.toString();
 
-  return stringifiedParams.length > 0 ? `api/search/text?${stringifiedParams}` : `api/search/text`
+  return stringifiedParams.length > 0 ? `api/matches?${stringifiedParams}` : `api/matches`
 }
 
 /**
@@ -523,12 +579,12 @@ export const getSearchTextUrl = (params?: SearchTextParams,) => {
  * larger than `MAX_DIFF_BYTES`.
  *
  * It reads all of them, so it answers in short portions. Repeat it with
- * `after` until `next` is null.
+ * `cursor` until `next` is null.
  * @summary Files that have, or once had, a line that contains all words
  */
-export const searchText = async (params?: SearchTextParams, options?: Parameters<typeof request>[1]): Promise<TextSearchResult> => {
+export const findMatches = async (params?: FindMatchesParams, options?: Parameters<typeof request>[1]): Promise<MatchList> => {
 
-  return request<TextSearchResult>(getSearchTextUrl(params),
+  return request<MatchList>(getFindMatchesUrl(params),
   {
     ...options,
     method: 'GET'
@@ -539,7 +595,7 @@ export const searchText = async (params?: SearchTextParams, options?: Parameters
 
 
 
-export const getGetHistoryUrl = (params: GetHistoryParams,) => {
+export const getListVersionsUrl = (params: ListVersionsParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -551,15 +607,15 @@ export const getGetHistoryUrl = (params: GetHistoryParams,) => {
 
   const stringifiedParams = normalizedParams.toString();
 
-  return stringifiedParams.length > 0 ? `api/history?${stringifiedParams}` : `api/history`
+  return stringifiedParams.length > 0 ? `api/versions?${stringifiedParams}` : `api/versions`
 }
 
 /**
- * @summary All versions of one file
+ * @summary One file and all its saved versions
  */
-export const getHistory = async (params: GetHistoryParams, options?: Parameters<typeof request>[1]): Promise<History> => {
+export const listVersions = async (params: ListVersionsParams, options?: Parameters<typeof request>[1]): Promise<FileVersions> => {
 
-  return request<History>(getGetHistoryUrl(params),
+  return request<FileVersions>(getListVersionsUrl(params),
   {
     ...options,
     method: 'GET'
@@ -570,7 +626,7 @@ export const getHistory = async (params: GetHistoryParams, options?: Parameters<
 
 
 
-export const getCompareVersionsUrl = (params: CompareVersionsParams,) => {
+export const getGetDiffUrl = (params: GetDiffParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -586,11 +642,11 @@ export const getCompareVersionsUrl = (params: CompareVersionsParams,) => {
 }
 
 /**
- * @summary The differences between two versions, or the text of one
+ * @summary The differences between two versions
  */
-export const compareVersions = async (params: CompareVersionsParams, options?: Parameters<typeof request>[1]): Promise<Comparison> => {
+export const getDiff = async (params: GetDiffParams, options?: Parameters<typeof request>[1]): Promise<Diff> => {
 
-  return request<Comparison>(getCompareVersionsUrl(params),
+  return request<Diff>(getGetDiffUrl(params),
   {
     ...options,
     method: 'GET'
@@ -601,7 +657,7 @@ export const compareVersions = async (params: CompareVersionsParams, options?: P
 
 
 
-export const getDownloadVersionUrl = (params: DownloadVersionParams,) => {
+export const getGetTextUrl = (params: GetTextParams,) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
@@ -613,15 +669,46 @@ export const getDownloadVersionUrl = (params: DownloadVersionParams,) => {
 
   const stringifiedParams = normalizedParams.toString();
 
-  return stringifiedParams.length > 0 ? `api/raw?${stringifiedParams}` : `api/raw`
+  return stringifiedParams.length > 0 ? `api/text?${stringifiedParams}` : `api/text`
 }
 
 /**
- * @summary The content of one version, as a download
+ * @summary The text of one version
  */
-export const downloadVersion = async (params: DownloadVersionParams, options?: Parameters<typeof request>[1]): Promise<Blob> => {
+export const getText = async (params: GetTextParams, options?: Parameters<typeof request>[1]): Promise<VersionText> => {
 
-  return request<Blob>(getDownloadVersionUrl(params),
+  return request<VersionText>(getGetTextUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getDownloadContentUrl = (params: DownloadContentParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `api/content?${stringifiedParams}` : `api/content`
+}
+
+/**
+ * @summary The unchanged content of one version, as a download
+ */
+export const downloadContent = async (params: DownloadContentParams, options?: Parameters<typeof request>[1]): Promise<Blob> => {
+
+  return request<Blob>(getDownloadContentUrl(params),
   {
     ...options,
     method: 'GET'

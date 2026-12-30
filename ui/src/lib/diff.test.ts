@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest';
 import type { Hunk } from './client';
-import { gaps, sideBySide, unified } from './diff';
+import { gaps, sideBySide, unchanged, unified } from './diff';
 
 const hunk: Hunk = {
-  a: 5,
-  b: 7,
+  from: 5,
+  to: 7,
   rows: [
     [' ', 'same'],
     ['-', 'one ', 'old'],
@@ -39,6 +39,16 @@ test('sideBySide pairs removed with added lines', () => {
 
 test('gaps count hidden lines', () => {
   expect(gaps([hunk], 30)).toEqual([6, 20]);
-  expect(gaps([hunk, { a: 20, b: 21, rows: [['-', 'x']] }], 20)).toEqual([6, 10, 0]);
+  expect(gaps([hunk, { from: 20, to: 21, rows: [['-', 'x']] }], 20)).toEqual([6, 10, 0]);
   expect(gaps([], 12)).toEqual([12]);
+});
+
+test('one text is shown without changes', () => {
+  const info = { encoding: 'UTF-8', line_endings: 'LF', final_newline: true } as const;
+  const part = unchanged({ kind: 'text', info, limit: null, lines: 9, first: 3, text: ['x', 'y'] });
+  expect(part).toMatchObject({ kind: 'text', truncated: true, unchanged_fits: false, lines: 9, from: info });
+  expect(part).toMatchObject({ hunks: [{ from: 3, to: 3, rows: [[' ', 'x'], [' ', 'y']] }] });
+  const empty = unchanged({ kind: 'text', info, limit: null, lines: 0, first: 1, text: [] });
+  expect(empty).toMatchObject({ hunks: [], truncated: false });
+  expect(unchanged({ kind: 'binary' })).toEqual({ kind: 'binary', identical: true });
 });

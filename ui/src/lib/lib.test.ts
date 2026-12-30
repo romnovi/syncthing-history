@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { getDownloadVersionUrl, getHistory, rescan } from './client';
+import { getDownloadContentUrl, listVersions, startScan } from './client';
 import { byPeriod, bytes, count, day, mark, period, splitPath } from './format';
 import { formatRoute, parseRoute } from './route';
 
@@ -88,22 +88,22 @@ test('the client asks relative to the page', async () => {
   const fetch = vi.fn(async () => new Response('{"versions":[]}'));
   vi.stubGlobal('fetch', fetch);
   const file = { folder: 'My & notes', path: 'a b/ü.md' };
-  expect(await getHistory(file)).toEqual({ versions: [] });
-  expect(fetch).toHaveBeenCalledWith('api/history?folder=My+%26+notes&path=a+b%2F%C3%BC.md', { method: 'GET' });
-  expect(getDownloadVersionUrl({ ...file, v: 'live' })).toBe('api/raw?folder=My+%26+notes&path=a+b%2F%C3%BC.md&v=live');
+  expect(await listVersions(file)).toEqual({ versions: [] });
+  expect(fetch).toHaveBeenCalledWith('api/versions?folder=My+%26+notes&path=a+b%2F%C3%BC.md', { method: 'GET' });
+  expect(getDownloadContentUrl({ ...file, version: 'live' })).toBe('api/content?folder=My+%26+notes&path=a+b%2F%C3%BC.md&version=live');
 });
 
 test('the client explains failures', async () => {
   const answer = (respond: () => Response) => vi.stubGlobal('fetch', async () => respond());
   const file = { folder: 'n', path: 'a' };
   answer(() => Response.json({ error: 'no such folder' }, { status: 404 }));
-  await expect(getHistory(file)).rejects.toThrow('no such folder');
+  await expect(listVersions(file)).rejects.toThrow('no such folder');
   answer(() => new Response('This host name is not allowed.', { status: 403 }));
-  await expect(getHistory(file)).rejects.toThrow('The server answered 403.');
+  await expect(listVersions(file)).rejects.toThrow('The server answered 403.');
   answer(() => {
     throw new TypeError('Failed to fetch');
   });
-  await expect(getHistory(file)).rejects.toThrow('The server cannot be reached.');
+  await expect(listVersions(file)).rejects.toThrow('The server cannot be reached.');
   answer(() => new Response(null, { status: 202 }));
-  expect(await rescan()).toBeUndefined();
+  expect(await startScan()).toBeUndefined();
 });

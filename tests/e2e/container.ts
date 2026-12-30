@@ -23,7 +23,7 @@ export default async function start() {
   };
   process.env.BASE_URL = `http://${tool('port', id, '8080').split('\n')[0]}`;
   for (let i = 0; i < 50; i++) {
-    const info = await fetch(`${process.env.BASE_URL}/api/folders`).then((r) => r.json(), () => null);
+    const info = await fetch(`${process.env.BASE_URL}/api/status`).then((r) => r.json(), () => null);
     if (info?.scanned) return stop;
     await new Promise((done) => setTimeout(done, 100));
   }

@@ -1,10 +1,23 @@
-import type { Hunk, Row } from './client';
+import type { Diff, Hunk, Row, VersionText } from './client';
 
 /** One side of a line. `parts` alternate between unchanged and changed text. */
 export interface Cell {
   op: ' ' | '-' | '+';
   line: number;
   parts: string[];
+}
+
+/** One text, to be shown like a comparison that has no changes. */
+export function unchanged(text: VersionText): Diff {
+  if (text.kind === 'too_large') return text;
+  if (text.kind === 'binary') return { ...text, identical: true };
+  const { kind, info, limit, lines, first } = text;
+  const rows = text.text.map((line): Row => [' ', line]);
+  const complete = rows.length === lines;
+  return {
+    ...{ kind, identical: !limit, from: info, to: info, limit, added: 0, removed: 0, lines },
+    ...{ hunks: lines ? [{ from: first, to: first, rows }] : [], truncated: !complete, unchanged_fits: complete },
+  };
 }
 
 export interface Unified {
@@ -15,7 +28,7 @@ export interface Unified {
 }
 
 export function unified(hunk: Hunk): Unified[] {
-  let { a, b } = hunk;
+  let { from: a, to: b } = hunk;
   return hunk.rows.map(([op, ...parts]) => ({
     op,
     a: op === '+' ? null : a++,
@@ -26,7 +39,7 @@ export function unified(hunk: Hunk): Unified[] {
 
 /** Pairs lines for two columns: within one change, first with first and so on. */
 export function sideBySide(hunk: Hunk): [Cell | null, Cell | null][] {
-  let { a, b } = hunk;
+  let { from: a, to: b } = hunk;
   const pairs: [Cell | null, Cell | null][] = [];
   let removed: Cell[] = [];
   let added: Cell[] = [];
@@ -57,8 +70,8 @@ export function gaps(hunks: Hunk[], lines: number): number[] {
   const length = (rows: Row[]) => rows.filter(([op]) => op !== '-').length;
   let position = 1;
   const result = hunks.map((hunk) => {
-    const hidden = hunk.b - position;
-    position = hunk.b + length(hunk.rows);
+    const hidden = hunk.to - position;
+    position = hunk.to + length(hunk.rows);
     return hidden;
   });
   return [...result, lines + 1 - position];

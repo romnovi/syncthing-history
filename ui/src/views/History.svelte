@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getDownloadVersionUrl, getHistory } from '../lib/client';
+  import { getDownloadContentUrl, listVersions } from '../lib/client';
   import { bytes, count, day, fullTime, splitPath, time } from '../lib/format';
   import { href, replaceRoute, resource, route } from '../lib/state.svelte';
   import Compare from './Compare.svelte';
@@ -16,7 +16,7 @@
     size: number;
   }
 
-  const history = resource((options) => getHistory({ folder, path }, options));
+  const history = resource((options) => listVersions({ folder, path }, options));
   const parts = $derived(splitPath(path));
   const deleted = $derived(history.data?.state === 'deleted');
   const when = (unix: number) => `${day(unix)}, ${time(unix)}`;
@@ -49,7 +49,7 @@
     return (chosen ?? entries[index + 1])?.id ?? '';
   });
 
-  const download = (id: string) => getDownloadVersionUrl({ folder, path, v: id });
+  const download = (id: string) => getDownloadContentUrl({ folder, path, version: id });
 
   /** Size change compared with the version before it, which is next in the list. */
   function growth(size: number, older: Entry | undefined): string {
@@ -111,7 +111,7 @@
           <a href={download(selected.id)} download>Download</a>
         </div>
         {#key `${from}\n${selected.id}\n${route.line}`}
-          <Compare {folder} {path} a={from} b={selected.id} />
+          <Compare {folder} {path} {from} to={selected.id} />
         {/key}
       {/if}
     </section>
