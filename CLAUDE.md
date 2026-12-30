@@ -12,7 +12,7 @@ written to the user's folders. README.md documents the settings and what the his
 `CONTAINER_TOOL`.
 
 ```sh
-make sample                      # sample folders in ./sample, dated relative to now
+make sample                      # a sample folder in ./sample, dated relative to now
 make dev-backend                 # API on 127.0.0.1:8080, reading ./sample
 make dev-ui                      # Vite with live reload, proxies /api to the backend (second terminal)
 make check                       # regenerates the API client, then rustfmt, clippy -D warnings, svelte-check
@@ -32,7 +32,8 @@ cd tests/e2e && pnpm test --project desktop -g "browsed by directory"     # proj
 ```
 
 Run directly like this, the browser tests use the existing `syncthing-history:latest` image, so run `make image` first
-after a change. Set `BASE_URL` to test a server that is already running on fresh sample data instead.
+after a change. Set `BASE_URL` to test a server that is already running instead, on fresh sample data made with
+`node tests/fixtures/make.mjs <directory> --all`.
 
 ## Changing the API
 
@@ -98,8 +99,8 @@ Svelte 5 with runes and Vite, no SvelteKit, no component library.
 ## Browser tests
 
 - Any script error or console error, including CSP violations, fails the test.
-- CI also runs the suite against the static demo with `--grep-invert @server`. Tag a test `@server` if it changes what
-  the server answers.
+- CI also runs the suite against the static demo with `--grep-invert @server`. The demo has only the `Notes` folder of
+  the sample data. Tag a test `@server` if it needs another one, or changes what the server answers.
 - Every test runs in both `desktop` and `phone`; on a phone the list and the open file are separate screens.
 
 ## Versions and releases

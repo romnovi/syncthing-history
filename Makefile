@@ -8,7 +8,8 @@ export TZ ?= UTC
 help: ## Show this list
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/' | expand -t 16
 
-sample: ## Create sample folders in ./sample
+sample: ## Create a sample folder in ./sample, replacing the last one
+	rm -rf sample
 	node tests/fixtures/make.mjs sample
 
 dev-backend: ## Run the backend on ./sample (use with dev-ui)

@@ -7,7 +7,7 @@
 // syncthing-history:latest image.
 
 import { writeFileSync } from 'node:fs';
-import start from '../tests/e2e/container.ts';
+import { start } from '../tests/e2e/container.ts';
 
 // A real server asks Syncthing for these, but there is none for the sample data.
 const DEVICES = { ABCDEFG: 'Laptop', HIJKLMN: 'Phone' };

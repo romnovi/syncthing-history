@@ -11,7 +11,8 @@ const test = base.extend<{ page: Page }>({
   },
 });
 
-// Tests tagged @server change what the server answers, so they cannot run on the demo.
+// Tests tagged @server cannot run on the demo: they change what the server answers, or
+// need another folder than Notes, which is the only one there.
 
 const list = (page: Page) => page.getByRole('region', { name: 'Files' });
 const detail = (page: Page) => page.getByRole('main');
@@ -60,21 +61,22 @@ test('the version is shown at the top', async ({ page }) => {
 
 test('files can be browsed by directory', async ({ page }) => {
   await page.getByRole('link', { name: 'Files', exact: true }).click();
-  await list(page).getByRole('link', { name: /^work\/Projects/ }).click();
-  await list(page).getByRole('link', { name: /^site/ }).click();
-  await expect(list(page).getByRole('link', { name: /^\.env/ })).toContainText('1 version');
-  await list(page).getByRole('link', { name: /^src/ }).click();
-  await expect(list(page).getByRole('link', { name: /server\.js/ })).toBeVisible();
-  await expect(list(page).getByRole('link', { name: /index\.html/ })).toHaveCount(0);
+  // In the demo this is the current directory already, as there is only one folder.
+  const root = list(page).getByRole('link', { name: /^Notes/ });
+  await root.click();
+  await list(page).getByRole('link', { name: /^Journal/ }).click();
+  await list(page).getByRole('link', { name: /^2026/ }).click();
+  await expect(list(page).getByRole('link', { name: /^Plans for spring\.md/ })).toContainText('2 versions');
+
+  await page.getByRole('navigation', { name: 'Directory' }).getByRole('link', { name: 'Notes' }).click();
+  await expect(list(page).getByRole('link', { name: /^Recipes/ })).toContainText('2 files');
+  await expect(list(page).getByRole('link', { name: /^Old idea\.txt/ })).toHaveCount(0);
   const deleted = page.getByRole('checkbox', { name: 'Show deleted files' });
   await expect(deleted).not.toBeChecked();
   await deleted.check();
-  await expect(list(page).getByRole('link', { name: /index\.html/ })).toContainText('deleted');
+  await expect(list(page).getByRole('link', { name: /^Old idea\.txt/ })).toContainText('deleted');
   await page.reload();
   await expect(deleted).toBeChecked();
-
-  await page.getByRole('navigation', { name: 'Directory' }).getByRole('link', { name: 'work/Projects' }).click();
-  await expect(list(page).getByRole('link', { name: /^site/ })).toContainText('4 files');
 });
 
 test('new files are listed as added', async ({ page, isMobile }) => {
@@ -193,23 +195,21 @@ test('conflict copies are grouped with their file, or listed one by one', async 
   await list(page).getByRole('link', { name: /^Recipes/ }).click();
   await expect(list(page).getByRole('listitem').filter({ hasText: 'Pancakes.sync-conflict-' })).toHaveCount(1);
 
-  // Where there are no conflicts, there is nothing to group.
-  await page.goto(`${process.env.BASE_URL}/#tab=files&scope=Photos`);
-  await expect(page.getByRole('checkbox', { name: 'Show deleted files' })).toBeVisible();
-  await expect(group).toHaveCount(0);
-
   // A search finds the copies themselves.
   await page.getByRole('searchbox').fill('bring the camera');
-  await page.getByRole('combobox', { name: 'Folder' }).selectOption('Notes');
   await page.getByRole('checkbox', { name: /Search inside/ }).check();
   await expect(list(page).getByRole('link', { name: /Trip to Lisbon\.sync-conflict-.*conflict/ })).toHaveCount(1);
 });
 
-test('without conflicts there is no tab for them', async ({ page }) => {
+test('without conflicts there is no tab for them', { tag: '@server' }, async ({ page }) => {
   await page.getByRole('combobox', { name: 'Folder' }).selectOption('Photos');
   await expect(page.getByRole('navigation', { name: 'Lists' }).getByRole('link')).toHaveText(['History', 'Files']);
   await page.goto(`${process.env.BASE_URL}/#tab=conflicts&scope=Photos`);
   await expect(list(page)).toContainText('No conflicts.');
+  // And nothing to group.
+  await page.goto(`${process.env.BASE_URL}/#tab=files&scope=Photos`);
+  await expect(page.getByRole('checkbox', { name: 'Show deleted files' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Group conflicts' })).toHaveCount(0);
 });
 
 test('groups of the history open and close', { tag: '@server' }, async ({ page }) => {
@@ -318,6 +318,12 @@ test('the width of the list can be changed and is remembered', async ({ page, is
 
 test('deleted files are marked in the history', async ({ page }) => {
   await openGroups(page);
+  await list(page).getByRole('link', { name: /^Old idea\.txt.*deleted/ }).click();
+  await expect(detail(page)).toContainText('Maybe later.');
+});
+
+test('deleted files are marked in all folders', { tag: '@server' }, async ({ page }) => {
+  await openGroups(page);
   await expect(list(page).getByRole('link', { name: 'deleted' })).toContainText(['Old idea.txt', 'index.html', 'Lease~final.txt']);
   await list(page).getByRole('link', { name: /Lease~final/ }).click();
   await expect(detail(page)).toContainText('Signed copy.');
@@ -357,7 +363,7 @@ test('a search looks inside files and old versions only when asked', async ({ pa
   await expect(changes(page).locator('.found')).toHaveText('eggs');
 });
 
-test('a file found by its text opens at the line', async ({ page }) => {
+test('a file found by its text opens at the line', { tag: '@server' }, async ({ page }) => {
   await page.getByRole('searchbox').fill('900 LINE');
   await page.getByRole('checkbox', { name: /Search inside/ }).check();
   await list(page).getByRole('link', { name: 'sync.log' }).click();
@@ -402,7 +408,7 @@ test('every hit of a search inside files is shown', { tag: '@server' }, async ({
   await expect(line(3999)).toBeInViewport();
 });
 
-test('words that were searched stay in view in another version', async ({ page }) => {
+test('words that were searched stay in view in another version', { tag: '@server' }, async ({ page }) => {
   await page.getByRole('searchbox').fill('line 900');
   await page.getByRole('checkbox', { name: /Search inside/ }).check();
   await list(page).getByRole('link', { name: 'sync.log' }).click();
@@ -447,7 +453,7 @@ test('a slow search shows its progress and can be stopped', { tag: '@server' }, 
   expect(portions).toBe(stopped);
 });
 
-test('one folder can be selected', async ({ page }) => {
+test('one folder can be selected', { tag: '@server' }, async ({ page }) => {
   await page.getByRole('combobox', { name: 'Folder' }).selectOption('Photos');
   await expect(list(page).getByRole('link', { name: /Shopping/ })).toHaveCount(0);
   await openGroups(page);
@@ -479,32 +485,32 @@ test('a version can be compared with any other', async ({ page, isMobile }) => {
 });
 
 test('unchanged lines can be expanded, and the layout is remembered', async ({ page }) => {
-  await open(page, 'work/Projects', 'site/src/server.js');
+  await open(page, 'Notes', 'Packing list.md');
   await expect(changes(page)).toContainText('+2 −1');
-  await expect(rows(page).filter({ hasText: 'Item 3' })).toHaveCount(0);
+  await expect(rows(page).filter({ hasText: 'Headphones' })).toHaveCount(0);
   await changes(page).getByRole('button', { name: /unchanged lines/ }).first().click();
-  await expect(rows(page).filter({ hasText: "'Item 3'" })).toHaveCount(1);
+  await expect(rows(page).filter({ hasText: 'Headphones' })).toHaveCount(1);
   await expect(changes(page).getByRole('button', { name: /unchanged line/ })).toHaveCount(0);
 
   await changes(page).getByRole('radio', { name: 'Side by side' }).check();
-  const greeting = rows(page).filter({ hasText: 'visitor' });
-  await expect(greeting.getByRole('cell')).toHaveCount(4);
-  await expect(greeting.getByRole('cell').nth(1)).toContainText("'Hello'");
+  const tickets = rows(page).filter({ hasText: 'Flight tickets' });
+  await expect(tickets.getByRole('cell')).toHaveCount(4);
+  await expect(tickets.getByRole('cell').nth(1)).toContainText('Train tickets');
   await page.reload();
   await expect(changes(page).getByRole('radio', { name: 'Side by side' })).toBeChecked();
 });
 
 test('expanding unchanged lines keeps the place', async ({ page, isMobile }) => {
   await page.setViewportSize({ width: isMobile ? 390 : 1280, height: 420 });
-  await open(page, 'work/Projects', 'site/src/server.js');
-  const greeting = rows(page).filter({ hasText: 'visitor' });
+  await open(page, 'Notes', 'Packing list.md');
+  const below = rows(page).filter({ hasText: 'the keys with Ana' });
   const gap = changes(page).getByRole('button', { name: /unchanged lines/ }).first();
   await gap.scrollIntoViewIfNeeded();
-  const before = (await greeting.boundingBox())!.y;
+  const before = (await below.boundingBox())!.y;
   await gap.click();
-  await expect(rows(page).filter({ hasText: "'Item 3'" })).toHaveCount(1);
+  await expect(rows(page).filter({ hasText: 'Headphones' })).toHaveCount(1);
   await page.waitForTimeout(200);
-  expect(Math.abs((await greeting.boundingBox())!.y - before)).toBeLessThan(3);
+  expect(Math.abs((await below.boundingBox())!.y - before)).toBeLessThan(3);
 });
 
 test('scrolling while unchanged lines are loaded is not undone', { tag: '@server' }, async ({ page, isMobile }) => {
@@ -565,7 +571,7 @@ test('versions can be downloaded', async ({ page }) => {
 });
 
 test('files that are not text are explained', async ({ page }) => {
-  await open(page, 'Photos', 'pixel.png');
+  await open(page, 'Notes', 'Journal/2026/Garden.png');
   await expect(changes(page)).toContainText('this is not a text file');
   await expect(changes(page).getByRole('link', { name: 'Download' })).toBeVisible();
 });
@@ -593,8 +599,8 @@ test('switching files never mixes the two', { tag: '@server' }, async ({ page, i
 test('a search closes the open file only where it covers the list', async ({ page, isMobile }) => {
   await open(page, 'Notes', 'Shopping.md');
   await expect(rows(page).first()).toBeVisible();
-  await page.getByRole('searchbox').fill('logo');
-  await expect(list(page).getByRole('link')).toContainText(['logo.svg']);
+  await page.getByRole('searchbox').fill('books');
+  await expect(list(page).getByRole('link')).toContainText(['Books to read.md']);
   await expect(list(page).getByRole('link')).toHaveCount(1);
   await expect(detail(page)).toBeVisible({ visible: !isMobile });
   if (!isMobile) return;
@@ -603,13 +609,13 @@ test('a search closes the open file only where it covers the list', async ({ pag
 });
 
 test('expanded lines can be collapsed again', async ({ page }) => {
-  await open(page, 'work/Projects', 'site/src/server.js');
+  await open(page, 'Notes', 'Packing list.md');
   await changes(page).getByRole('button', { name: /unchanged lines/ }).first().click();
   await changes(page).getByRole('button', { name: 'Show only changes' }).click();
   await expect(changes(page).getByRole('button', { name: /unchanged lines/ }).first()).toBeVisible();
 });
 
-test('a change in a very long text stays visible', async ({ page }) => {
+test('a change in a very long text stays visible', { tag: '@server' }, async ({ page }) => {
   await open(page, 'work/Projects', 'logs/sync.log');
   await expect(rows(page).filter({ hasText: 'started' })).toBeVisible();
   await expect(changes(page)).toContainText('5,997 unchanged lines');

@@ -6,10 +6,13 @@ import { join } from 'node:path';
 const TOOL = process.env.CONTAINER_TOOL ?? 'docker';
 const tool = (...args: string[]) => execFileSync(TOOL, args, { encoding: 'utf8' }).trim();
 
+/** For the tests, with all folders of the sample data. */
+export default () => start('--all');
+
 /** Starts the image the way the docs recommend, and removes it afterwards. */
-export default async function start() {
+export async function start(...options: string[]) {
   const data = mkdtempSync(join(tmpdir(), 'sth-e2e-'));
-  execFileSync('node', [join(import.meta.dirname, '../fixtures/make.mjs'), data], {
+  execFileSync('node', [join(import.meta.dirname, '../fixtures/make.mjs'), data, ...options], {
     env: { ...process.env, TZ: 'UTC' },
   });
   const id = tool(

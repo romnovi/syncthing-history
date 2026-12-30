@@ -1,6 +1,7 @@
-// Creates sample Syncthing folders with version history.
+// Creates a sample Syncthing folder with version history. With --all, also the other
+// folders that the browser tests need.
 //
-//   node tests/fixtures/make.mjs <directory>
+//   node tests/fixtures/make.mjs <directory> [--all]
 //
 // Set TZ to the zone the viewer will use; tags are written in local time.
 
@@ -8,9 +9,9 @@ import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 
-const target = process.argv[2];
+const [target, option] = process.argv.slice(2);
 if (!target) {
-  console.error('usage: node make.mjs <directory>');
+  console.error('usage: node make.mjs <directory> [--all]');
   process.exit(1);
 }
 
@@ -46,7 +47,7 @@ function history(folder, path, steps, deletedAgo) {
   });
 }
 
-for (const folder of ['Notes', 'Photos', 'Documents', 'work/Projects']) write(`${folder}/.stfolder/marker`, '', now);
+write('Notes/.stfolder/marker', '', now);
 
 const list = (...items) => `# Shopping\n\n${items.map((i) => `- ${i}`).join('\n')}\n`;
 history('Notes', 'Shopping.md', [
@@ -58,6 +59,7 @@ history('Notes', 'Shopping.md', [
 ]);
 history('Notes', 'Journal/2026/Plans for spring.md', [
   [30 * DAY, 'Plant tomatoes.\n'],
+  [10 * DAY, 'Plant tomatoes and beans.\n'],
   [1 * DAY, 'Plant tomatoes and beans.\nRepair the fence.\n'],
 ]);
 history('Notes', 'Recipes/Crème brûlée.md', [
@@ -83,12 +85,45 @@ conflict('Notes', 'Recipes/Pancakes.txt', 3 * DAY, 'HIJKLMN', 'Flour, milk, a pi
 
 history('Notes', 'Old idea.txt', [[40 * DAY, 'Maybe later.\n']], 4 * HOUR);
 
-const circle = (r, color) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="${r}" fill="${color}"/></svg>\n`;
-history('Photos', 'logo.svg', [
-  [12 * DAY, circle(40, 'teal')],
-  [8 * DAY, circle(70, 'teal')],
-  [1 * DAY, circle(70, 'orange')],
+// Long enough that the lines between the two changes are folded.
+const packing = (tickets, last = '') => `# Packing list
+
+- ${tickets}
+- Passport
+- Insurance card
+- Some cash
+
+## Clothes
+
+- Rain jacket
+- Two pairs of shoes
+- Socks
+- Sweater
+- Swimwear
+- Sun hat
+
+## Bathroom
+
+- Toothbrush
+- Sunscreen
+- Plasters
+
+## Electronics
+
+- Phone charger
+- Power adapter
+- Headphones
+- E-reader
+
+## Before leaving
+
+- Water the plants
+- Close the windows
+- Take out the rubbish
+${last}`;
+history('Notes', 'Packing list.md', [
+  [12 * DAY, packing('Train tickets')],
+  [26 * HOUR, packing('Flight tickets', '- Leave the keys with Ana\n')],
 ]);
 
 /** A one-colour PNG image. */
@@ -109,7 +144,19 @@ function png(size, red, green, blue) {
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   return Buffer.concat([signature, chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
 }
-history('Photos', 'pixel.png', [[11 * DAY, png(64, 0, 128, 128)], [10 * DAY, png(64, 255, 140, 0)]]);
+history('Notes', 'Journal/2026/Garden.png', [[25 * DAY, png(64, 121, 85, 61)], [5 * DAY, png(64, 76, 145, 65)]]);
+
+// The rest is not in the demo, to keep it simple.
+if (option !== '--all') process.exit();
+for (const folder of ['Photos', 'Documents', 'work/Projects']) write(`${folder}/.stfolder/marker`, '', now);
+
+const circle = (r, color) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle cx="100" cy="100" r="${r}" fill="${color}"/></svg>\n`;
+history('Photos', 'logo.svg', [
+  [12 * DAY, circle(40, 'teal')],
+  [8 * DAY, circle(70, 'teal')],
+  [1 * DAY, circle(70, 'orange')],
+]);
 
 const env = (port, extra = '') => `PORT=${port}\nHOST=localhost\n${extra}`;
 history('work/Projects', 'site/.env', [
