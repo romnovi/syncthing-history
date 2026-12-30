@@ -10,7 +10,7 @@
   }
 
   function drag(event: PointerEvent & { currentTarget: HTMLElement }) {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) setListWidth(event.clientX);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) setListWidth(Math.max(1, event.clientX));
   }
 
   function press(event: KeyboardEvent) {

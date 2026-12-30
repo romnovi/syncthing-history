@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { compareVersions, type TextInfo } from '../lib/client';
   import { gaps, sideBySide, unified, type Cell } from '../lib/diff';
   import { bytes, count, mark, words } from '../lib/format';
@@ -14,30 +15,67 @@
   const { folder, path, a, b }: Props = $props();
 
   let whole = $state(false);
+  /** Of large files, only the first part is compared until this is asked for. */
+  let all = $state(false);
 
   const result = resource((options) =>
-    compareVersions({ folder, path, a: a === b ? '' : a, b, whole }, options),
+    compareVersions({ folder, path, a: a === b ? '' : a, b, whole, all, line: Number(route.line) }, options),
   );
   const data = $derived(result.data);
   const text = $derived(data?.kind === 'text' ? data : null);
   const hidden = $derived(text ? gaps(text.hunks, text.lines) : []);
   const split = $derived(layout.split && !!a);
+  let part = $state.raw<typeof data>(null);
+  function compareAll() {
+    part = data;
+    all = true;
+  }
 
   /** While searching inside files, the words are marked here too. */
   const q = $derived(route.inside ? route.q : '');
   let table = $state<HTMLElement>();
-  let scrolled = false;
+  /** The numbers at the start of a row, which are the same after more rows were added. */
+  const numbers = (row: Element) => [...row.querySelectorAll('.num')].map((cell) => cell.textContent).join();
+  const findRow = (wanted: string) => [...(table?.querySelectorAll('tr') ?? [])].find((row) => numbers(row) === wanted);
 
-  // Shows the line that was found, but only once: a rescan must not move the page.
-  $effect(() => {
-    if (!table || !q || scrolled) return;
-    scrolled = true;
+  /** The first row with all words that are searched. */
+  const findWords = () => {
     const all = words(q);
-    const row = [...table.querySelectorAll('tr')].find((tr) => {
-      const line = tr.textContent.toLowerCase();
+    return [...(table?.querySelectorAll('tr') ?? [])].find((row) => {
+      const line = row.textContent.toLowerCase();
       return all.every((word) => line.includes(word));
     });
-    if (row && row.getBoundingClientRect().bottom > innerHeight) row.scrollIntoView({ block: 'center' });
+  };
+
+  // Shows the line that was found, but only once: a rescan must not move the page.
+  let shown = false;
+  $effect(() => {
+    if (!table || shown) return;
+    shown = true;
+    const row = route.line ? findRow(route.line) : q && findWords();
+    if (!row) return;
+    const [line, area] = [row.getBoundingClientRect(), row.closest('main')!.getBoundingClientRect()];
+    if (line.top < area.top || line.bottom > area.bottom) row.scrollIntoView({ block: 'center' });
+  });
+
+  /** The row next to the unchanged lines that were expanded. It must not move. */
+  let fixed = '';
+  let top = 0;
+  function showAll(event: Event & { currentTarget: HTMLElement }) {
+    const gap = event.currentTarget.closest('tr')!;
+    fixed = numbers(gap.nextElementSibling ?? gap.previousElementSibling!);
+    whole = true;
+  }
+  const position = () => (fixed ? findRow(fixed)?.getBoundingClientRect().top : undefined);
+  // Measured just before and after each change of the page, as it may be scrolled in between.
+  $effect.pre(() => {
+    void [data, whole];
+    top = untrack(position) ?? 0;
+  });
+  $effect(() => {
+    void [data, whole];
+    const now = untrack(position);
+    if (now !== undefined) table!.closest('main')!.scrollTop += now - top;
   });
 
   const CLASSES = { ' ': '', '-': 'del', '+': 'add' };
@@ -53,7 +91,7 @@
       out.push(`Line endings changed from ${endings[0]} to ${endings[1]}.`);
     }
     // An empty file has no final newline to speak of.
-    if (from.final_newline !== to.final_newline && !endings.every((e) => e === 'none')) {
+    if (!text?.limit && from.final_newline !== to.final_newline && !endings.every((e) => e === 'none')) {
       out.push(`Final newline ${to.final_newline ? 'added' : 'removed'}.`);
     }
     return out;
@@ -78,9 +116,9 @@
     <tr class="gap">
       <td colspan="4">
         {#if text?.whole_fits}
-          <button onclick={() => (whole = true)}>{count(lines, 'unchanged line')}</button>
+          <button onclick={showAll}>{count(lines, 'unchanged line')}</button>
         {:else}
-          <span>{count(lines, 'unchanged line')}</span>
+          <span>{count(lines, a ? 'unchanged line' : 'more line')}</span>
         {/if}
       </td>
     </tr>
@@ -113,14 +151,23 @@
       <span>{count(text.lines, 'line')}</span>
     {/if}
   </div>
+  {#if text.limit}
+    <p class="hint">
+      {#if !a}Only the first {bytes(text.limit)} of this file are shown. You can download it.
+      {:else}
+        Only the first {bytes(text.limit)} of each version are compared.
+        {#if !all}<button onclick={compareAll}>Compare all</button>{:else if data === part}Comparing all…{/if}
+      {/if}
+    </p>
+  {/if}
   {#each notes(text.a, text.b) as note (note)}<p class="hint">{note}</p>{/each}
 
   {#if a && text.identical}
     <p class="notice">The two versions are identical.</p>
   {:else if !text.hunks.length}
-    <p class="notice">{a ? 'No lines changed.' : 'The file is empty.'}</p>
+    <p class="notice">{a ? `No lines changed${text.limit ? ' in this part' : ''}.` : 'The file is empty.'}</p>
   {:else}
-    <table class={['diff', { split }]} bind:this={table}>
+    <table class={['diff', { split }]} style:--digits={String(text.lines + text.removed).length} bind:this={table}>
       <colgroup>
         <col class="num" />{#if split}<col /><col class="num" /><col />{:else if a}<col class="num" /><col class="sign" /><col />{:else}<col />{/if}
       </colgroup>
@@ -146,7 +193,7 @@
       </tbody>
     </table>
     {#if text.truncated}
-      <p class="notice">Only the first part is shown, because the text is very long. Download the file to see all of it.</p>
+      <p class="notice">Only a part is shown, because the text is very long. Download the file to see all of it.</p>
     {/if}
   {/if}
 {/if}

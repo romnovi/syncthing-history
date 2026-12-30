@@ -18,6 +18,19 @@
 
   const groups = $derived(byPeriod(items, (item) => item.time));
 
+  const isOpen = (name: string, i: number) => open[name] ?? i === 0;
+
+  /**
+   * So many items are loaded just to show which groups there are. They count from the
+   * last group that was opened or closed, so using a long one brings what follows it.
+   */
+  const ENOUGH = 5000;
+  const more = $derived.by(() => {
+    const used = groups.findLastIndex((group, i) => i === 0 || group.period in open);
+    const after = groups.slice(used + 1).reduce((sum, group) => sum + group.items.length, 0);
+    return next && after < ENOUGH;
+  });
+
   /** Loads what follows, or all that is shown again. */
   async function load(again: boolean) {
     controller.abort();
@@ -42,8 +55,6 @@
     }
     loading = false;
   }
-
-  const isOpen = (name: string, i: number) => open[name] ?? i === 0;
 
   function toggled(name: string, group: HTMLDetailsElement) {
     open[name] = group.open;
@@ -81,7 +92,7 @@
 
 {#if error}
   <p class="notice error" role="alert">{error}</p>
-{:else if next}
+{:else if more}
   {#key items}
     <p class="notice loading" {@attach near(() => !loading && load(false))}>Loading…</p>
   {/key}

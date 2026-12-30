@@ -88,15 +88,19 @@ test('new files are listed as added', async ({ page, isMobile }) => {
   await expect(list(page).getByRole('link')).toContainText([/Books to read\.md.*added /]);
 });
 
-test('the page starts with the files, and the history is grouped by time', async ({ page }) => {
+test('the page starts with the history, grouped by time', async ({ page }) => {
   await page.goto(process.env.BASE_URL!);
   const tabs = page.getByRole('navigation', { name: 'Lists' }).getByRole('link');
-  await expect(tabs).toHaveText(['Files', 'History']);
+  await expect(tabs).toHaveText(['History', 'Files']);
   await expect(tabs.first()).toHaveAttribute('aria-current', 'page');
-  await tabs.nth(1).click();
   const periods = list(page).getByRole('heading');
   await expect(periods.first()).toHaveText('today');
   await expect(periods.last()).toHaveText(/^(last week|this month|[A-Z][a-z]+( \d{4})?)$/);
+  await tabs.last().click();
+  await expect(tabs.last()).toHaveAttribute('aria-current', 'page');
+  await expect(list(page).getByRole('link', { name: /^Notes/ })).toBeVisible();
+  await page.reload();
+  await expect(tabs.last()).toHaveAttribute('aria-current', 'page');
 });
 
 test('groups of the history open and close', { tag: '@server' }, async ({ page }) => {
@@ -194,6 +198,11 @@ test('the width of the list can be changed and is remembered', async ({ page, is
   await expect.poll(width).toBe(480);
   await page.reload();
   await expect.poll(width).toBe(480);
+  await page.mouse.move(483, 300);
+  await page.mouse.down();
+  await page.mouse.move(0, 300, { steps: 5 });
+  await page.mouse.up();
+  expect(await width()).toBe(200);
   await splitter.dblclick();
   await expect.poll(width).toBe(before);
 });
@@ -246,6 +255,54 @@ test('a file found by its text opens at the line', async ({ page }) => {
   const line = rows(page).filter({ hasText: /line 900$/ });
   await expect(line).toBeInViewport();
   await expect(line.locator('.found')).toHaveText(['line', '900']);
+});
+
+test('a line far down in a long file is shown', { tag: '@server' }, async ({ page }) => {
+  await page.getByRole('searchbox').fill('started');
+  await page.getByRole('checkbox', { name: /Search inside/ }).check();
+  await list(page).getByRole('link', { name: 'sync.log' }).click();
+  await expect(rows(page).filter({ hasText: /^6001started$/ })).toBeInViewport();
+  await expect(changes(page)).toContainText('1,001 more lines');
+});
+
+test('every hit of a search inside files is shown', { tag: '@server' }, async ({ page, isMobile }) => {
+  const line = (n: number) => rows(page).filter({ hasText: new RegExp(`line ${n}$`) });
+  const hit = (n: number) => list(page).getByRole('link').filter({ has: page.getByText(`line ${n}`, { exact: true }) });
+  const search = async (n: number) => {
+    await page.getByRole('searchbox').fill(`line ${n}`);
+    await hit(n).click();
+    await expect(line(n)).toBeInViewport();
+  };
+  await page.getByRole('searchbox').fill('line');
+  await page.getByRole('checkbox', { name: /Search inside/ }).check();
+  await search(10);
+  await search(4000);
+  // Out of view, but only just: behind the bar at the top.
+  await line(4000).evaluate((row) => {
+    const main = row.closest('main')!;
+    main.scrollTop += row.getBoundingClientRect().top - main.getBoundingClientRect().top + 30;
+  });
+  await search(3999);
+  if (isMobile) return;
+
+  // The same hit again, after the file was opened from its start.
+  await versions(page).first().getByRole('link').click();
+  await detail(page).evaluate((main) => main.scrollTo(0, 0));
+  await expect(line(3999)).not.toBeInViewport();
+  await hit(3999).click();
+  await expect(line(3999)).toBeInViewport();
+});
+
+test('words that were searched stay in view in another version', async ({ page }) => {
+  await page.getByRole('searchbox').fill('line 900');
+  await page.getByRole('checkbox', { name: /Search inside/ }).check();
+  await list(page).getByRole('link', { name: 'sync.log' }).click();
+  await expect(rows(page).filter({ hasText: /line 900$/ })).toBeInViewport();
+  const compared = changes(page).getByRole('combobox');
+  await compared.selectOption({ index: 1 });
+  await expect(changes(page).getByRole('radio', { name: 'Unified' })).toBeAttached();
+  await compared.selectOption({ index: 0 });
+  await expect(rows(page).filter({ hasText: /line 900$/ })).toBeInViewport();
 });
 
 test('a search inside files leaves out names', async ({ page }) => {
@@ -328,6 +385,69 @@ test('unchanged lines can be expanded, and the layout is remembered', async ({ p
   await expect(changes(page).getByRole('radio', { name: 'Side by side' })).toBeChecked();
 });
 
+test('expanding unchanged lines keeps the place', async ({ page, isMobile }) => {
+  await page.setViewportSize({ width: isMobile ? 390 : 1280, height: 420 });
+  await open(page, 'work/Projects', 'site/src/server.js');
+  const greeting = rows(page).filter({ hasText: 'visitor' });
+  const gap = changes(page).getByRole('button', { name: /unchanged lines/ }).first();
+  await gap.scrollIntoViewIfNeeded();
+  const before = (await greeting.boundingBox())!.y;
+  await gap.click();
+  await expect(rows(page).filter({ hasText: "'Item 3'" })).toHaveCount(1);
+  await page.waitForTimeout(200);
+  expect(Math.abs((await greeting.boundingBox())!.y - before)).toBeLessThan(3);
+});
+
+test('scrolling while unchanged lines are loaded is not undone', { tag: '@server' }, async ({ page, isMobile }) => {
+  await page.setViewportSize({ width: isMobile ? 390 : 1280, height: 420 });
+  await page.route('**/api/diff?*whole=true*', async (route) => {
+    await new Promise((done) => setTimeout(done, 800));
+    await route.continue();
+  });
+  await open(page, 'work/Projects', 'site/src/server.js');
+  const greeting = rows(page).filter({ hasText: 'visitor' });
+  await changes(page).getByRole('button', { name: /unchanged lines/ }).first().click();
+  await detail(page).evaluate((main) => main.scrollBy(0, 40));
+  const before = (await greeting.boundingBox())!.y;
+  await expect(rows(page).filter({ hasText: "'Item 3'" })).toHaveCount(1);
+  await page.waitForTimeout(200);
+  expect(Math.abs((await greeting.boundingBox())!.y - before)).toBeLessThan(3);
+});
+
+test('a version far down in a long list is shown', { tag: '@server' }, async ({ page }) => {
+  await page.route('**/api/history?*', async (route) => {
+    const answer = await (await route.fetch()).json();
+    const [version] = answer.versions;
+    const older = Array.from({ length: 150 }, (_, i) => ({ ...version, id: `20200101-000${String(i).padStart(3, '0')}` }));
+    await route.fulfill({ json: { ...answer, versions: [...answer.versions, ...older] } });
+  });
+  const text = { encoding: 'UTF-8', line_endings: 'LF', final_newline: true };
+  const hunks = [{ a: 1, b: 1, rows: [['+', 'new line']] }];
+  const answer = { kind: 'text', identical: false, a: text, b: text, added: 1, removed: 0, lines: 1, limit: null, hunks, truncated: false, whole_fits: true };
+  await page.route('**/api/diff?*', (route) => route.fulfill({ json: answer }));
+  await open(page, 'Notes', 'Shopping.md', '');
+  await versions(page).nth(120).getByRole('link').click();
+  await expect(rows(page).filter({ hasText: 'new line' })).toBeInViewport();
+});
+
+test('of large files all is compared only when asked', { tag: '@server' }, async ({ page }) => {
+  const text = { encoding: 'UTF-8', line_endings: 'LF', final_newline: true };
+  await page.route('**/api/diff?*', async (route) => {
+    const all = route.request().url().includes('all=true');
+    if (all) await new Promise((done) => setTimeout(done, 500));
+    const hunks = [{ a: 1, b: 1, rows: [['+', 'new'], ...(all ? [['+', 'far down']] : [])] }];
+    const counts = { added: hunks[0]!.rows.length, removed: 0, lines: 9000, truncated: false, whole_fits: false };
+    await route.fulfill({ json: { kind: 'text', identical: false, a: text, b: text, limit: all ? null : 2097152, hunks, ...counts } });
+  });
+  await open(page, 'Notes', 'Shopping.md');
+  await expect(changes(page)).toContainText('Only the first 2.1 MB of each version are compared.');
+  await expect(rows(page).filter({ hasText: 'far down' })).toHaveCount(0);
+  await changes(page).getByRole('button', { name: 'Compare all' }).click();
+  await expect(changes(page)).toContainText('Comparing all…');
+  await expect(rows(page).filter({ hasText: 'far down' })).toBeVisible();
+  await expect(changes(page)).not.toContainText('Only the first');
+});
+
 test('versions can be downloaded', async ({ page }) => {
   await open(page, 'Notes', 'Recipes/Crème brûlée.md');
   const download = page.waitForEvent('download');
@@ -357,7 +477,8 @@ test('switching files never mixes the two', { tag: '@server' }, async ({ page, i
   await expect(detail(page).getByRole('heading', { name: 'logo.svg' })).toBeVisible();
   await expect(detail(page).getByRole('listitem')).toHaveCount(0);
   await expect(rows(page).filter({ hasText: 'orange' }).first()).toBeVisible();
-  expect(compared).toHaveLength(1);
+  // It is loaded again if a scan ends just then.
+  expect(new Set(compared).size).toBe(1);
 });
 
 test('a search closes the open file only where it covers the list', async ({ page, isMobile }) => {
@@ -384,6 +505,66 @@ test('a change in a very long text stays visible', async ({ page }) => {
   await expect(rows(page).filter({ hasText: 'started' })).toBeVisible();
   await expect(changes(page)).toContainText('5,997 unchanged lines');
   await expect(changes(page).getByRole('button', { name: /unchanged lines/ })).toHaveCount(0);
+});
+
+test('a long history is loaded only as far as needed', { tag: '@server' }, async ({ page }) => {
+  let requests = 0;
+  await page.route('**/api/recent?*', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const [start, count] = [Number(query.get('before')), Number(query.get('limit'))];
+    requests++;
+    // Ten changes today, and after that a hundred per day.
+    const time = (i: number) => Math.floor(Date.now() / 1000) - (i < 10 ? 0 : Math.ceil(i / 100) * 86_400);
+    const items = Array.from({ length: count }, (_, i) => ({
+      folder: 'Notes', path: `${start + i}.md`, change: 'changed', time: time(start + i), id: '20240101-120000', next: 'live',
+    }));
+    return route.fulfill({ json: { items, next: String(start + count) } });
+  });
+  await page.reload();
+  const last = list(page).locator('summary').last();
+  await expect(last).toContainText('+');
+  await page.waitForTimeout(700);
+  expect(requests).toBeLessThan(10);
+
+  // The last group goes on when it is open.
+  const before = requests;
+  await last.click();
+  await list(page).evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  await expect.poll(() => requests).toBeGreaterThan(before);
+});
+
+test('closing a very long group shows what is older', { tag: '@server' }, async ({ page }) => {
+  // The changes of today, and of two months long ago.
+  const ends = [12_000, 12_400, 12_500];
+  await page.route('**/api/recent?*', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const [start, count] = [Number(query.get('before')), Number(query.get('limit'))];
+    const time = (i: number) => Math.floor(Date.now() / 1000) - ends.findIndex((end) => i < end) * 400 * 86_400;
+    const items = Array.from({ length: Math.min(count, ends[2]! - start) }, (_, i) => ({
+      folder: 'Notes', path: `${start + i}.md`, change: 'changed', time: time(start + i), id: '20240101-120000', next: 'live',
+    }));
+    return route.fulfill({ json: { items, next: start + count < ends[2]! ? String(start + count) : null } });
+  });
+  await page.reload();
+  const groups = list(page).locator('summary');
+  await expect(groups).toHaveText([/^today\s*100\+$/]);
+  await groups.first().click();
+  await expect(groups).toHaveText([/^today\s*12000$/, /\d{4}\s*400$/, /\d{4}\s*100$/]);
+});
+
+test('a lost answer during a scan is made up for', { tag: '@server' }, async ({ page }) => {
+  await expect(page.getByText(/^Scanned/)).toBeAttached();
+  let requests = 0;
+  await page.route('**/api/folders', async (route) => {
+    requests++;
+    if (requests === 2) return route.fulfill({ body: 'not what was expected' });
+    const answer = await (await route.fetch()).json();
+    return route.fulfill({ json: { ...answer, scanning: requests === 1 } });
+  });
+  await page.getByRole('button', { name: 'Rescan' }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Rescan' })).toBeEnabled({ timeout: 8000 });
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('a repeated problem is shown', { tag: '@server' }, async ({ page }) => {

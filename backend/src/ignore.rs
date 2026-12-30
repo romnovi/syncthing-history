@@ -100,11 +100,21 @@ impl Ignore {
     /// path of a directory ends with `/`.
     pub fn leaves_out(&self, path: &str) -> bool {
         let (path, is_dir) = path.strip_suffix('/').map_or((path, false), |dir| (dir, true));
+        let names = names(path);
         let mut lower = None;
         let mut keeps_inside = false;
         for pattern in &self.0 {
-            let path = if pattern.any_case { lower.get_or_insert_with(|| path.to_lowercase()) } else { path };
-            if pattern.matches(path) {
+            let (path, names) = if pattern.any_case {
+                let (path, names) = lower.get_or_insert_with(|| {
+                    let lower = path.to_lowercase();
+                    let names = self::names(&lower);
+                    (lower, names)
+                });
+                (path.as_str(), names.as_slice())
+            } else {
+                (path, names.as_slice())
+            };
+            if pattern.matches(path, names) {
                 return matches!(pattern.effect, Effect::Ignore) && !(is_dir && keeps_inside);
             }
             keeps_inside |= matches!(pattern.effect, Effect::KeepInside);
@@ -147,12 +157,31 @@ impl Pattern {
         Some(Pattern { effect, any_case, rooted, glob: parse(&mut glob.chars().peekable(), 0)? })
     }
 
-    /// Also true for everything in a directory that matches.
-    fn matches(&self, path: &str) -> bool {
-        let names = path.match_indices('/').map(|(i, _)| i + 1);
-        let starts = iter::once(0).chain(names.filter(|_| !self.rooted)).collect();
+    /// Also true for everything in a directory that matches. `names` are the places
+    /// where the names in the path start.
+    fn matches(&self, path: &str, names: &[usize]) -> bool {
+        // Most files do not match most patterns, which their last or first part often shows at once.
+        if let Some(Token::Text(text)) = self.glob.last() {
+            let mut ends = names[1..].iter().map(|start| start - 1).chain([path.len()]);
+            if !ends.any(|end| path.as_bytes()[..end].ends_with(text.as_bytes())) {
+                return false;
+            }
+        }
+        let starts = if self.rooted { &names[..1] } else { names };
+        let starts: Vec<_> = match self.glob.first() {
+            Some(Token::Text(text)) => starts.iter().copied().filter(|&i| path[i..].starts_with(text)).collect(),
+            _ => starts.to_vec(),
+        };
+        if starts.is_empty() {
+            return false;
+        }
         advance(&self.glob, path, starts).into_iter().any(|end| matches!(path.as_bytes().get(end), None | Some(b'/')))
     }
+}
+
+/// Where the names in a path start.
+fn names(path: &str) -> Vec<usize> {
+    iter::once(0).chain(path.match_indices('/').map(|(i, _)| i + 1)).collect()
 }
 
 /// Reads up to the end, or up to the `,` or `}` that ends an alternative.

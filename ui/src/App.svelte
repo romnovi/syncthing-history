@@ -10,8 +10,8 @@
   import ThemeButton from './views/ThemeButton.svelte';
 
   const TABS: [Tab, string][] = [
-    ['files', 'Files'],
     ['history', 'History'],
+    ['files', 'Files'],
   ];
 
   let listWidth = $state(0);
@@ -29,7 +29,7 @@
   /** On a narrow screen an open file covers the list, so choosing what to list closes it. */
   function closed() {
     const covered = route.path && matchMedia('(max-width: 760px)').matches;
-    return covered ? { folder: '', path: '', v: '', from: '' } : null;
+    return covered ? { folder: '', path: '', v: '', from: '', line: '' } : null;
   }
 
   let typing: ReturnType<typeof setTimeout> | undefined;
@@ -60,7 +60,7 @@
 
 <div class={['app', { reading: route.path }]}>
   <div class="top">
-    <a class="brand" href="#tab=files">Syncthing history</a>
+    <a class="brand" href="#tab=history">Syncthing history</a>
     {#if folders.length > 1}
       <select
         aria-label="Folder"

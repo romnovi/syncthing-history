@@ -47,6 +47,7 @@
       detail="line {f.line.toLocaleString('en')}"
       v={f.id}
       from="none"
+      line={String(f.line)}
     />
   {/each}
 </ul>

@@ -1,7 +1,7 @@
 //! Line diff with marks on the words that changed.
 
 use crate::text::lines;
-use imara_diff::{Algorithm, Diff, InternedInput};
+use imara_diff::{Algorithm, Diff, Hunk as Change, InternedInput, Token};
 use serde::{Serialize, Serializer, ser::SerializeSeq};
 use std::ops::Range;
 
@@ -11,6 +11,18 @@ const CONTEXT: u32 = 3;
 const MAX_ROWS: usize = 5000;
 /// Blocks with more words than this get no word marks.
 const MAX_WORDS: usize = 4000;
+/// The same for all blocks together. Browsers need seconds for more marks, or run out of memory.
+const MAX_ALL_WORDS: usize = 100_000;
+/// A row with more parts than this gets no marks, as nobody can tell them apart.
+const MAX_PARTS: usize = 100;
+/// Lines that occur more often do not help the library to find what belongs together.
+const MAX_REPEATS: u32 = 63;
+/// About as much as takes a second on a small computer; see [`work`].
+const MAX_WORK: u64 = 400_000_000;
+/// Texts that would take too long are compared in parts of this many lines.
+const PART: usize = 1000;
+/// So many equal lines in a row show which parts of such texts belong together.
+const BLOCK: usize = 32;
 
 #[derive(Debug, Default, Serialize)]
 pub struct Changes<'a> {
@@ -59,29 +71,38 @@ fn position(n: usize) -> u32 {
 }
 
 /// Compares two texts. With `whole`, unchanged lines are all included.
-pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool) -> Changes<'a> {
+/// `cut` tells which of the texts go on after their last line.
+pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool, cut: (bool, bool)) -> Changes<'a> {
     let mut input = InternedInput::default();
     input.update_before(lines(a));
     input.update_after(lines(b));
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
+    let mut changes = find_changes(&input);
+    // Lines left over at the end of one text may follow in the other, where it was cut.
+    if let Some(last) = changes.pop_if(|last| {
+        let at_end = (last.before.end, last.after.end) == (position(input.before.len()), position(input.after.len()));
+        at_end && (cut.1 && last.after.is_empty() || cut.0 && last.before.is_empty())
+    }) {
+        input.before.truncate(last.before.start as usize);
+        input.after.truncate(last.after.start as usize);
+    }
 
     let (len_a, len_b) = (position(input.before.len()), position(input.after.len()));
     let line_a = |i: u32| input.interner[input.before[i as usize]];
     let line_b = |i: u32| input.interner[input.after[i as usize]];
     let context = if whole { u32::MAX } else { CONTEXT };
 
+    let removed = changes.iter().map(|c| c.before.end - c.before.start).sum();
     let mut result = Changes {
-        added: diff.count_additions(),
-        removed: diff.count_removals(),
+        added: changes.iter().map(|c| c.after.end - c.after.start).sum(),
+        removed,
         lines: len_b,
-        whole_fits: input.after.len() + diff.count_removals() as usize <= MAX_ROWS,
+        whole_fits: input.after.len() + removed as usize <= MAX_ROWS,
         ..Changes::default()
     };
-    let changes: Vec<_> = diff.hunks().collect();
     // Changes whose context would touch or overlap are shown as one hunk.
     let groups: Vec<_> = changes.chunk_by(|x, y| y.before.start - x.before.end <= context.saturating_mul(2)).collect();
     let mut limit = Limit { left: MAX_ROWS, reached: false };
+    let mut words = MAX_ALL_WORDS;
     if groups.is_empty() && whole && len_b > 0 {
         let mut hunk = Hunk { a: 1, b: 1, rows: Vec::new() };
         limit.extend(&mut hunk, (0..len_b).map(|i| same(line_b(i))));
@@ -97,7 +118,7 @@ pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool) -> Changes<'a> {
             let (removed, added) = (change.before.clone().map(line_a), change.after.clone().map(line_b));
             if change.before.len() + change.after.len() <= limit.left {
                 let (removed, added): (Vec<_>, Vec<_>) = (removed.collect(), added.collect());
-                limit.extend(&mut hunk, mark_words(&removed, &added));
+                limit.extend(&mut hunk, mark_words(&removed, &added, &mut words));
             } else {
                 let removed = removed.map(|line| plain('-', line));
                 limit.extend(&mut hunk, removed.chain(added.map(|line| plain('+', line))));
@@ -115,6 +136,160 @@ pub fn compare<'a>(a: &'a str, b: &'a str, whole: bool) -> Changes<'a> {
     }
     result.truncated = limit.reached;
     result
+}
+
+/// One text alone. If it is too long to show, the part around `line`.
+pub fn single(text: &str, line: u32) -> Changes<'_> {
+    let (all, most) = (position(lines(text).count()), position(MAX_ROWS));
+    let start = line.saturating_sub(most / 2).min(all.saturating_sub(most));
+    let rows: Vec<_> = lines(text).skip(start as usize).take(MAX_ROWS).map(same).collect();
+    let hunks = if rows.is_empty() { Vec::new() } else { vec![Hunk { a: start + 1, b: start + 1, rows }] };
+    Changes { lines: all, hunks, truncated: all > most, whole_fits: all <= most, ..Changes::default() }
+}
+
+/// Finds the changed lines.
+fn find_changes(input: &InternedInput<&str>) -> Vec<Change> {
+    let (before, after) = (input.before.as_slice(), input.after.as_slice());
+    let kinds = input.interner.num_tokens();
+    // Whatever is the same at the start and the end needs no work.
+    let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&before[start..], &after[start..]);
+    let end = a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a[..a.len() - end], &b[..b.len() - end]);
+    let mut diff = Diff::default();
+    if work(a, b, kinds) <= MAX_WORK {
+        diff.compute_with(Algorithm::Histogram, before, after, kinds);
+        diff.postprocess_lines(input);
+        return diff.hunks().collect();
+    }
+
+    // For each repeated line, imara-diff 0.2.0 looks at all lines before it, which takes
+    // minutes for a long text. So it only gets the lines between blocks that are the same.
+    let mut changes = Vec::new();
+    let (mut a_from, mut b_from) = (0_usize, 0_usize);
+    for (a_start, b_start) in common_blocks(a, b).into_iter().chain([(a.len(), b.len())]) {
+        // Blocks may overlap.
+        let known = a_from.saturating_sub(a_start).max(b_from.saturating_sub(b_start));
+        let (a_to, b_to) = (a_start + known, b_start + known);
+        if a_from < a_to || b_from < b_to {
+            compare_parts(&a[a_from..a_to], &b[b_from..b_to], start + a_from, start + b_from, &mut changes);
+        }
+        (a_from, b_from) = (a_start + BLOCK, b_start + BLOCK);
+    }
+    changes
+}
+
+/// Finds blocks of lines that are in both texts, once in each, and in the same order.
+/// Returns where they start.
+fn common_blocks(a: &[Token], b: &[Token]) -> Vec<(usize, usize)> {
+    let bits = (a.len() + b.len() + 1).ilog2().clamp(8, 21) + 2;
+    let mut pairs: Vec<(usize, usize)> = block_starts(a, bits)
+        .into_iter()
+        .zip(block_starts(b, bits))
+        .filter(|(x, y)| x.max(y) < &SEVERAL)
+        .map(|(x, y)| (x as usize, y as usize))
+        .filter(|&(x, y)| a[x..x + BLOCK] == b[y..y + BLOCK])
+        .collect();
+    pairs.sort_unstable();
+
+    // The longest series that is in order in `b` too. For each length, `ends` has the pair
+    // with which such a series can end earliest; `before` has the pair before each one.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = Vec::with_capacity(pairs.len());
+    for (i, pair) in pairs.iter().enumerate() {
+        let length = ends.partition_point(|&end| pairs[end].1 < pair.1);
+        before.push(length.checked_sub(1).map(|n| ends[n]));
+        if length == ends.len() {
+            ends.push(i);
+        } else {
+            ends[length] = i;
+        }
+    }
+    let mut series: Vec<_> = std::iter::successors(ends.last().copied(), |&i| before[i]).map(|i| pairs[i]).collect();
+    series.reverse();
+    series
+}
+
+/// Marks places in [`block_starts`] with no block, and with more than one.
+const FREE: u32 = u32::MAX;
+const SEVERAL: u32 = u32::MAX - 1;
+
+/// Where each block of lines starts, at the place that its hash gives.
+fn block_starts(tokens: &[Token], bits: u32) -> Vec<u32> {
+    const FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+    let value = |token: Token| u64::from(token.0) + 1;
+    // What a line still counts after a whole block of others was added.
+    let oldest = (0..BLOCK).fold(1_u64, |n, _| n.wrapping_mul(FACTOR));
+    let mut starts = vec![FREE; 1 << bits];
+    let mut hash = 0_u64;
+    for (i, token) in tokens.iter().enumerate() {
+        hash = hash.wrapping_mul(FACTOR).wrapping_add(value(*token));
+        if i >= BLOCK {
+            hash = hash.wrapping_sub(oldest.wrapping_mul(value(tokens[i - BLOCK])));
+        }
+        if i + 1 >= BLOCK {
+            let place = usize::try_from(hash >> (64 - bits)).unwrap_or(0);
+            starts[place] = if starts[place] == FREE { position(i + 1 - BLOCK) } else { SEVERAL };
+        }
+    }
+    starts
+}
+
+/// Compares one part after the other.
+/// `first_a` and `first_b` are the positions of the lines in the whole texts.
+fn compare_parts(before: &[Token], after: &[Token], first_a: usize, first_b: usize, changes: &mut Vec<Change>) {
+    let mut part = InternedInput::default();
+    let mut diff = Diff::default();
+    let (mut a, mut b) = (0, 0);
+    while a < before.len() || b < after.len() {
+        let (mut end_a, mut end_b) = ((a + PART).min(before.len()), (b + PART).min(after.len()));
+        // The library needs memory for the highest token, so the part gets its own ones.
+        part.clear();
+        part.update_before(before[a..end_a].iter().map(|token| token.0));
+        part.update_after(after[b..end_b].iter().map(|token| token.0));
+        diff.compute_with(Algorithm::MyersMinimal, &part.before, &part.after, part.interner.num_tokens());
+        for change in diff.hunks() {
+            let (start_a, start_b) = (a + change.before.start as usize, b + change.after.start as usize);
+            let (stop_a, stop_b) = (a + change.before.end as usize, b + change.after.end as usize);
+            let more = end_a < before.len() || end_b < after.len();
+            if more && (start_a - a).max(start_b - b) >= PART * 3 / 4 {
+                // Near its end a part misses the lines that follow, so the next one starts here.
+                (end_a, end_b) = (start_a, start_b);
+                break;
+            }
+            changes.push(Change {
+                before: position(first_a + start_a)..position(first_a + stop_a),
+                after: position(first_b + start_b)..position(first_b + stop_b),
+            });
+        }
+        (a, b) = (end_a, end_b);
+    }
+}
+
+/// Estimates how many pairs of lines the library may have to look at. Between two
+/// lines that are rare enough to find their counterpart, it can be all of them.
+fn work(a: &[Token], b: &[Token], kinds: u32) -> u64 {
+    let count = |tokens: &[Token]| {
+        let mut counts = vec![0_u32; kinds as usize];
+        for token in tokens {
+            counts[token.0 as usize] += 1;
+        }
+        counts
+    };
+    let (in_a, in_b) = (count(a), count(b));
+    let squares = |tokens: &[Token], own: &[u32], other: &[u32]| {
+        let (mut sum, mut run) = (0_u64, 0_u64);
+        for i in tokens.iter().map(|t| t.0 as usize).filter(|&i| other[i] > 0) {
+            if own[i] > MAX_REPEATS {
+                run += 1;
+            } else {
+                sum += run * run;
+                run = 0;
+            }
+        }
+        (sum + run * run).isqrt()
+    };
+    squares(a, &in_a, &in_b) * squares(b, &in_b, &in_a)
 }
 
 /// Counts down the rows that may still be added, over all hunks.
@@ -192,7 +367,7 @@ impl<'a> Words<'a> {
             end += self.words[i].len();
         }
         parts.push(&line[start..end]);
-        Row { op, parts }
+        if parts.len() > MAX_PARTS { plain(op, line) } else { Row { op, parts } }
     }
 }
 
@@ -217,7 +392,8 @@ fn split_words(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Rows for one block of removed lines and the added lines that replaced them.
-fn mark_words<'a>(removed: &[&'a str], added: &[&'a str]) -> Vec<Row<'a>> {
+/// `left` is the number of words that may still be compared.
+fn mark_words<'a>(removed: &[&'a str], added: &[&'a str], left: &mut usize) -> Vec<Row<'a>> {
     let unmarked = || {
         let removed = removed.iter().map(|line| plain('-', line));
         removed.chain(added.iter().map(|line| plain('+', line))).collect()
@@ -226,9 +402,11 @@ fn mark_words<'a>(removed: &[&'a str], added: &[&'a str]) -> Vec<Row<'a>> {
         return unmarked();
     }
     let (a, b) = (Words::new(removed), Words::new(added));
-    if a.words.len() + b.words.len() > MAX_WORDS {
+    let count = a.words.len() + b.words.len();
+    if count > MAX_WORDS.min(*left) {
         return unmarked();
     }
+    *left -= count;
     let mut input = InternedInput::default();
     input.update_before(a.words.iter().copied());
     input.update_after(b.words.iter().copied());
@@ -250,6 +428,10 @@ fn mark_words<'a>(removed: &[&'a str], added: &[&'a str]) -> Vec<Row<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn compare<'a>(a: &'a str, b: &'a str, whole: bool) -> Changes<'a> {
+        super::compare(a, b, whole, (false, false))
+    }
 
     #[test]
     fn says_whether_the_whole_text_can_be_shown() {
@@ -326,6 +508,25 @@ mod tests {
     }
 
     #[test]
+    fn lines_after_a_cut_are_not_changes() {
+        let (all, none) = (numbered(0..60, |_| None), String::new());
+        let counts = |old: &str, new: &str, cut| {
+            let changes = super::compare(old, new, false, cut);
+            (changes.added, changes.removed, changes.lines)
+        };
+        // Both texts were cut at the same size, and one has new lines at its start.
+        let longer = format!("new 1\nnew 2\n{}", numbered(0..58, |_| None));
+        assert_eq!(counts(&all, &longer, (true, true)), (2, 0, 60));
+        assert_eq!(counts(&longer, &all, (true, true)), (0, 2, 58));
+        // The end of a text that was not cut is known.
+        assert_eq!(counts(&all, &longer, (true, false)), (2, 2, 60));
+        assert_eq!(counts(&longer, &all, (false, true)), (2, 2, 60));
+        assert_eq!(counts(&all, &longer, (false, true)), (2, 0, 60));
+        assert_eq!(counts(&all, &none, (true, false)), (0, 60, 0));
+        assert_eq!(counts(&all, "other\n", (true, true)), (1, 60, 1));
+    }
+
+    #[test]
     fn handles_empty_texts() {
         assert_eq!(show(&compare("", "a\n", false)), ["@ 1 1", "+a"]);
         assert_eq!(show(&compare("a\n", "", false)), ["@ 1 1", "-a"]);
@@ -343,6 +544,87 @@ mod tests {
             assert_eq!(changes.hunks.iter().map(|h| h.rows.len()).sum::<usize>(), MAX_ROWS);
             assert_eq!(changes.added + changes.removed, if whole { 0 } else { lines });
         }
+    }
+
+    #[test]
+    fn repetitive_texts_are_compared_quickly() {
+        let mut seed = 1_u32;
+        let mut random = |lines: u32| -> Vec<String> {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                format!("{}\n", (seed >> 16) % 3)
+            };
+            (0..lines).map(|_| next()).collect()
+        };
+        let old = random(30_000);
+        let mut new = old.clone();
+        new[70] = "new\n".into();
+        new.remove(29_000);
+        let (old, new) = (old.concat(), new.concat());
+        let changes = compare(&old, &new, false);
+        assert_eq!((changes.added, changes.removed), (1, 2), "only a few changes");
+
+        // Lines were removed at the start and added at the end, like in a log.
+        let rotated =
+            format!("{}new\n{}", old.split_inclusive('\n').skip(1000).collect::<String>(), random(200).concat());
+        let changes = compare(&old, &rotated, false);
+        assert_eq!((changes.added, changes.removed), (201, 1000));
+        let changes = compare(&rotated, &old, false);
+        assert_eq!((changes.added, changes.removed), (1000, 201));
+        let longer = format!("{}{old}", random(1500).concat());
+        let changes = compare(&old, &longer, false);
+        assert_eq!((changes.added, changes.removed), (1500, 0));
+
+        let new = random(25_000).concat();
+        let changes = compare(&old, &new, false);
+        assert!(changes.truncated);
+        assert_eq!(30_000 - changes.removed + changes.added, 25_000);
+        // What is shown must still be the lines of the two texts, in order.
+        for (op, text) in [('-', &old), ('+', &new)] {
+            let mut shown = 0;
+            for hunk in &changes.hunks {
+                let first = if op == '-' { hunk.a } else { hunk.b } as usize - 1;
+                let rows = hunk.rows.iter().filter(|r| r.op == op || r.op == ' ');
+                for (row, line) in rows.zip(lines(text).skip(first)) {
+                    assert_eq!(row.parts.concat(), line);
+                    shown += 1;
+                }
+            }
+            assert!(shown > 1000);
+        }
+    }
+
+    #[test]
+    fn limits_the_marks() {
+        // The numbers of both texts have two digits, and none is in both.
+        let row = |cells: u32, first: u32| {
+            let numbers: Vec<_> = (0..cells).map(|i| (first + i % 40).to_string()).collect();
+            numbers.join("--") + "\n"
+        };
+        let parts = |old: &str, new: &str| {
+            let changes = compare(old, new, false);
+            let rows = changes.hunks.iter().flat_map(|h| &h.rows);
+            rows.map(|r| r.parts.len()).collect::<Vec<_>>()
+        };
+        assert!(parts(&row(30, 10), &row(30, 50)).iter().all(|n| *n > 30), "some changed words");
+        assert_eq!(parts(&row(300, 10), &row(300, 50)), [1, 1], "too many in one row");
+        let many = |first| (0..1500).map(|i| format!("same {i}\n") + &row(40, first)).collect::<String>();
+        let marked = parts(&many(10), &many(50)).iter().filter(|n| **n > 1).count();
+        assert!((500..1500).contains(&marked), "too many in all rows: {marked}");
+    }
+
+    #[test]
+    fn shows_the_part_around_a_line() {
+        let text = numbered(1..20_001, |_| None);
+        for (line, first) in [(0, 1), (2000, 1), (12_000, 9501), (19_999, 15_001), (99_999, 15_001)] {
+            let result = single(&text, line);
+            assert_eq!((result.lines, result.truncated, result.whole_fits), (20_000, true, false));
+            assert_eq!((result.hunks[0].a, result.hunks[0].b, result.hunks[0].rows.len()), (first, first, MAX_ROWS));
+            assert_eq!(result.hunks[0].rows[0].parts, [format!("line {first}")]);
+        }
+        let short = single("x\ny\n", 2);
+        assert_eq!((short.hunks[0].rows.len(), short.truncated, short.whole_fits), (2, false, true));
+        assert_eq!(single("", 0).hunks, []);
     }
 
     #[test]

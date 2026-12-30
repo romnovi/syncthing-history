@@ -20,9 +20,11 @@
     /** Opens one particular change instead of the latest. */
     v?: string;
     from?: string;
+    line?: string;
   }
   const {
-    folder, path, location = true, added = false, deleted = false, old = false, q = '', excerpt, detail, title, v = '', from = '',
+    folder, path, location = true, added = false, deleted = false, old = false, q = '', excerpt, detail, title,
+    v = '', from = '', line = '',
   }: Props = $props();
 
   const parts = $derived(splitPath(path));
@@ -36,7 +38,7 @@
 {/snippet}
 
 <li>
-  <a class="row" href={href({ folder, path, v, from })} aria-current={open ? 'true' : undefined}>
+  <a class="row" href={href({ folder, path, v, from, line })} aria-current={open ? 'true' : undefined}>
     <span class="main">
       <span class={['name', { deleted }]}>{@render marked(mark(parts[1], q))}</span>
       {#if location && (root || dir)}

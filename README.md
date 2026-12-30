@@ -81,7 +81,7 @@ Four things to get right:
 | `LISTEN` | `0.0.0.0:8080` | Address inside the container |
 | `SCAN_DEPTH` | `3` | How many levels below each directory to look for Syncthing folders |
 | `INDEX_TTL` | `60` | Seconds before opening the page triggers a new scan, at least 1 |
-| `MAX_DIFF_BYTES` | `2097152` | Largest file that is compared or searched as text; bigger ones can be downloaded |
+| `MAX_DIFF_BYTES` | `2097152` | Of larger files only the first part is compared, up to this size. "Compare all" uses up to ten times as much. Larger files are not searched |
 | `ALLOWED_HOSTS` | none | Host names the page may be opened with, comma separated. `*` allows any |
 
 Forms of a `SCAN_DIRS` entry:

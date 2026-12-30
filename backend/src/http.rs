@@ -529,6 +529,12 @@ struct DiffQuery {
     /// Include all unchanged lines.
     #[serde(default)]
     whole: bool,
+    /// Compare large files too, instead of only their first part.
+    #[serde(default)]
+    all: bool,
+    /// Without `a`: the line to show if the text is too long to show all of it.
+    #[serde(default)]
+    line: u32,
 }
 
 #[derive(Serialize)]
@@ -538,6 +544,8 @@ enum Comparison<'a> {
         identical: bool,
         a: TextInfo,
         b: TextInfo,
+        /// Set if only so many bytes at the start of a version were used.
+        limit: Option<u64>,
         #[serde(flatten)]
         changes: diff::Changes<'a>,
     },
@@ -549,40 +557,50 @@ enum Comparison<'a> {
     },
 }
 
+/// How many times larger than usual a file may be when all of it is asked for.
+/// A comparison needs several times as much memory as the files.
+const ALL: u64 = 10;
+
 async fn compare(State(store): State<App>, Params(q): Params<DiffQuery>) -> Result<Response, ApiError> {
     refresh(&store, false);
     let snapshot = store.snapshot();
-    let limit = store.config.max_diff_bytes;
+    let limit = store.config.max_diff_bytes.saturating_mul(if q.all { ALL } else { 1 });
     let permit = store.diffs.clone().acquire_owned().await;
     let work = move || {
         // Held until the work is done, even if the browser stops waiting.
         let _permit = permit;
         let (folder, file) = find_file(&snapshot, &q.folder, &q.path)?;
-        let read = |id: &str| -> Result<Option<Vec<u8>>, ApiError> {
+        // Returns the content, and whether it is only the first part.
+        let read = |id: &str| -> Result<(Vec<u8>, bool), ApiError> {
             let (file, size, _) = open(folder, file, id)?;
-            if size > limit {
-                return Ok(None);
-            }
-            let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+            let mut bytes = Vec::with_capacity(usize::try_from(size.min(limit)).unwrap_or(0));
             // The file may be growing, so the size alone is not a safe limit.
             file.take(limit).read_to_end(&mut bytes).map_err(|_| UNREADABLE)?;
-            Ok(Some(bytes))
+            if size > limit {
+                text::cut(&mut bytes);
+            }
+            Ok((bytes, size > limit))
         };
-        let b = read(&q.b)?;
-        let older = q.a.as_deref().filter(|a| !a.is_empty());
-        let a = match older {
-            Some(id) => read(id)?,
-            None => b.clone(),
+        // Without a single full line, a first part cannot be told from binary content.
+        let decode = |bytes: Vec<u8>, cut: bool| if cut && bytes.is_empty() { None } else { text::decode(bytes) };
+        let not_text = |cut: bool, identical: bool| {
+            let answer = if cut { Comparison::TooLarge { limit } } else { Comparison::Binary { identical } };
+            Ok(Json(answer).into_response())
         };
-        let (Some(a), Some(b)) = (a, b) else {
-            return Ok(Json(Comparison::TooLarge { limit }).into_response());
+        let (b, cut_b) = read(&q.b)?;
+        let Some(older) = q.a.as_deref().filter(|a| !a.is_empty()) else {
+            let Some(text) = decode(b, cut_b) else { return not_text(cut_b, true) };
+            let changes = diff::single(&text.content, q.line);
+            let (a, b, limit) = (text.info.clone(), text.info, cut_b.then_some(limit));
+            return Ok(Json(Comparison::Text { identical: !cut_b, a, b, limit, changes }).into_response());
         };
-        let identical = a == b;
-        let (Some(a), Some(b)) = (text::decode(a), text::decode(b)) else {
-            return Ok(Json(Comparison::Binary { identical }).into_response());
-        };
-        let changes = diff::compare(&a.content, &b.content, q.whole || older.is_none());
-        Ok(Json(Comparison::Text { identical, a: a.info, b: b.info, changes }).into_response())
+        let (a, cut_a) = read(older)?;
+        let cut = cut_a || cut_b;
+        let identical = !cut && a == b;
+        let (Some(a), Some(b)) = (decode(a, cut_a), decode(b, cut_b)) else { return not_text(cut, identical) };
+        let changes = diff::compare(&a.content, &b.content, q.whole, (cut_a, cut_b));
+        let limit = cut.then_some(limit);
+        Ok(Json(Comparison::Text { identical, a: a.info, b: b.info, limit, changes }).into_response())
     };
     match tokio::task::spawn_blocking(work).await {
         Ok(result) => result,

@@ -500,7 +500,7 @@ async fn compares_versions_as_text() {
         ok(&app, &format!("{url}&a=20260101-000002&b=live")).await,
         json!({
             "kind": "text", "identical": false, "a": info("LF", false), "b": info("CRLF", true),
-            "added": 1, "removed": 1, "lines": 2, "truncated": false, "whole_fits": true,
+            "limit": null, "added": 1, "removed": 1, "lines": 2, "truncated": false, "whole_fits": true,
             "hunks": [{"a": 1, "b": 1, "rows": [[" ", "one"], ["-", "two"], ["+", "2"]]}],
         })
     );
@@ -530,6 +530,33 @@ async fn does_not_compare_binary_or_large_files_as_text() {
     assert_eq!(diff("a.png").await, json!({"kind": "binary", "identical": false}));
     assert_eq!(diff("b.txt").await, json!({"kind": "too_large", "limit": 100}));
     assert_eq!(diff("c.txt").await["identical"], true);
+}
+
+#[tokio::test]
+async fn compares_the_first_part_of_large_files() {
+    let f = Fixture::new();
+    let lines = (10..40).map(|i| format!("line {i}\n")).collect::<Vec<_>>().concat();
+    let text = |first: &str, last: &str| format!("{first}{lines}{last}\n");
+    f.file("n/a.txt", text("new line\n", "changed"), 3)
+        .file("n/.stversions/a~20260101-000001.txt", text("", "last"), 1)
+        .file("n/b.txt", "a line\n".repeat(200), 3)
+        .file("n/c.png", format!("\0PNG\n{}", "x".repeat(200)), 3)
+        .file("n/.stversions/c~20260101-000001.png", "\0PNG\n", 1);
+    let app = f.app(&[("MAX_DIFF_BYTES", "100")]);
+    let diff = async |rest: &str| ok(&app, &format!("/api/diff?folder=n&{rest}&b=live")).await;
+    let counts = |d: &Value| [d["limit"].clone(), d["added"].clone(), d["removed"].clone(), d["identical"].clone()];
+
+    let part = diff("path=a.txt&a=20260101-000001").await;
+    assert_eq!(counts(&part), [json!(100), json!(1), json!(0), json!(false)]);
+    let all = diff("path=a.txt&a=20260101-000001&all=true").await;
+    assert_eq!(counts(&all), [Value::Null, json!(2), json!(1), json!(false)]);
+
+    // One text alone. Even all of it has a limit.
+    let part = diff("path=b.txt").await;
+    assert_eq!((&part["limit"], &part["lines"]), (&json!(100), &json!(14)));
+    let all = diff("path=b.txt&all=true").await;
+    assert_eq!((&all["limit"], &all["lines"]), (&json!(1000), &json!(142)));
+    assert_eq!(diff("path=c.png&a=20260101-000001").await, json!({"kind": "too_large", "limit": 100}));
 }
 
 #[tokio::test]

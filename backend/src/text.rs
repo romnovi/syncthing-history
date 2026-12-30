@@ -21,6 +21,17 @@ pub fn is_binary(start: &[u8]) -> bool {
     start.contains(&0) && !matches!(start, [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..])
 }
 
+/// Removes the unfinished line at the end, for a file of which only the start was read.
+pub fn cut(start: &mut Vec<u8>) {
+    let newline: &[u8] = match start.as_slice() {
+        [0xFF, 0xFE, ..] => b"\n\0",
+        [0xFE, 0xFF, ..] => b"\0\n",
+        _ => b"\n",
+    };
+    let lines = start.chunks_exact(newline.len()).rposition(|unit| unit == newline);
+    start.truncate(lines.map_or(0, |i| (i + 1) * newline.len()));
+}
+
 /// Returns `None` for binary content.
 pub fn decode(bytes: Vec<u8>) -> Option<Text> {
     let (content, encoding) = match bytes.as_slice() {
@@ -89,6 +100,20 @@ mod tests {
         assert_eq!(read(b"\xFE\xFF\0h\0i"), Some(("hi".into(), "UTF-16 BE")));
         assert_eq!(read(b"caf\xE9\n"), Some(("café\n".into(), "unknown, shown as Latin-1")));
         assert_eq!(read(b""), Some((String::new(), "UTF-8")));
+    }
+
+    #[test]
+    fn cuts_after_a_full_line() {
+        for (start, end) in [
+            (b"a\nb\n\xC3".as_slice(), b"a\nb\n".as_slice()),
+            (b"no line", b""),
+            (b"\xFF\xFE\x0A\x0A\n\0h\0i", b"\xFF\xFE\x0A\x0A\n\0"),
+            (b"\xFE\xFF\0h\0\n\x0A\0\0", b"\xFE\xFF\0h\0\n"),
+        ] {
+            let mut bytes = start.to_vec();
+            cut(&mut bytes);
+            assert_eq!(bytes, end);
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! the other, which gives it progress, and a search ends when it stops asking.
 
 use crate::{
-    query::words,
+    query::{lowercase, words},
     store::{Folder, Snapshot},
     text,
     versions::Tag,
@@ -137,7 +137,7 @@ fn read(mut file: File, size: u64, max_bytes: u64) -> Option<String> {
 
 /// The first line that contains all words, which must be in lower case.
 fn find(content: &str, words: &[String]) -> Option<(usize, String)> {
-    let lower = content.to_lowercase();
+    let lower = lowercase(content);
     let all_in = |text: &str| words.iter().all(|w| text.contains(w.as_str()));
     if !all_in(&lower) {
         return None;
@@ -170,6 +170,9 @@ mod tests {
         assert_eq!(find(content, "crème"), Some((3, "Oat MILK, Crème".into())));
         assert_eq!(find(content, "bread oat"), None, "on different lines");
         assert_eq!(find(content, "eggs"), None);
+        for greek in ["ΛΟΓΟΣ", "λογος", "ΛΟΓΟΣ ΣΑΒΒΑΤΟ", "λογοσ"] {
+            assert!(find("ο λογος, το σαββατο\n", greek).is_some(), "{greek}");
+        }
     }
 
     #[test]

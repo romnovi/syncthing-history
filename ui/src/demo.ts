@@ -28,8 +28,8 @@ Date.now = () => clock() - behind;
 function key(url: string): string {
   const [name, query] = url.split('?');
   const params = new URLSearchParams(query);
-  // Everything is on the first page here.
-  for (const paging of ['limit', 'before']) params.delete(paging);
+  // Everything is on the first page here, and texts are shown from their start.
+  for (const paging of ['limit', 'before', 'line']) params.delete(paging);
   const used = [...params].filter(([, value]) => value && value !== 'false').sort();
   return `${name}?${new URLSearchParams(used)}`;
 }
@@ -118,8 +118,8 @@ addEventListener('click', async (event) => {
 });
 
 const note = document.createElement('a');
-note.href = 'https://github.com/romnovi/syncthing-history';
-note.textContent = 'Demo data · GitHub';
+note.href = 'https://github.com/romnovi/syncthing-history#readme';
+note.textContent = 'Demo data · README';
 note.style.cssText = `
   position: fixed; right: 16px; bottom: 8px; z-index: 2; padding: 5px 12px; border-radius: 6px;
   background: var(--accent); color: var(--bg); font-size: 13px; text-decoration: none;`;

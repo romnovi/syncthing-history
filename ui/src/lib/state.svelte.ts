@@ -81,7 +81,7 @@ export async function checkStatus() {
     status.error = (error as Error).message;
   }
   clearTimeout(timer);
-  if (status.info?.scanning && !status.error) timer = setTimeout(checkStatus, 700);
+  if (status.info?.scanning) timer = setTimeout(checkStatus, status.error ? 5000 : 700);
 }
 
 document.addEventListener('visibilitychange', () => {

@@ -215,12 +215,18 @@ export interface TextComparison {
   identical: boolean;
   a: TextInfo;
   b: TextInfo;
+  /**
+     * Set if a version is so large that only its first part was used, up to this
+     * size in bytes. Everything else here then describes only the first parts.
+     * @nullable
+     */
+  limit: number | null;
   added: number;
   removed: number;
   /** Number of lines in the newer text. */
   lines: number;
   hunks: Hunk[];
-  /** True if `hunks` stops at the row limit. */
+  /** True if `hunks` leaves out lines because of the row limit. */
   truncated: boolean;
   /** Whether the texts would fit within the row limit with all unchanged lines. */
   whole_fits: boolean;
@@ -237,11 +243,11 @@ export interface BinaryComparison {
 
 export type TooLargeKind = 'too_large';
 /**
- * At least one of the versions is larger than `MAX_DIFF_BYTES`.
+ * At least one of the versions is too large, and its first part is not lines of text.
  */
 export interface TooLarge {
   kind: TooLargeKind;
-  /** The largest size that is compared */
+  /** The largest size that is compared as a whole, in bytes. */
   limit: number;
 }
 
@@ -338,6 +344,13 @@ export type CompareVersionsParams = {
   b: VersionId;
   /** Include all unchanged lines. */
   whole?: boolean;
+  /** Use up to ten times `MAX_DIFF_BYTES` of each version, instead of that size. */
+  all?: boolean;
+  /**
+   * Without `a`, the line to show if the text is too long to show all of it.
+   * @minimum 0
+   */
+  line?: number;
 };
 
 export type DownloadVersionParams = {

@@ -111,7 +111,14 @@ pub fn change(folder: &Folder, event: &Event) -> Change {
 
 /// The words of a search, in lower case.
 pub fn words(text: &str) -> Vec<String> {
-    text.split_whitespace().map(str::to_lowercase).collect()
+    text.split_whitespace().map(lowercase).collect()
+}
+
+/// Greek has a second small sigma for the end of a word. Here both are the same,
+/// so that the start of a word is found too.
+pub fn lowercase(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains('ς') { lower.replace('ς', "σ") } else { lower }
 }
 
 /// Files whose path contains every word, ignoring case. Matches in the file
@@ -130,7 +137,8 @@ pub fn search(snapshot: &Snapshot, folder: Option<usize>, text: &str, limit: usi
         }
         for file in 0..data.index.file_count() {
             lower.clear();
-            lower.extend(data.index.path(file).chars().flat_map(char::to_lowercase));
+            let chars = data.index.path(file).chars().flat_map(char::to_lowercase);
+            lower.extend(chars.map(|c| if c == 'ς' { 'σ' } else { c }));
             if !words.iter().all(|w| lower.contains(w)) {
                 continue;
             }

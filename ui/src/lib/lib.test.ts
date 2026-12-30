@@ -73,11 +73,13 @@ test('splitPath', () => {
 });
 
 test('routes survive a round trip', () => {
-  const file = { folder: 'x', path: '50% #1?.md', v: '20260101-000000', from: 'none' };
-  const route = { tab: 'history', scope: 'My & notes', dir: 'a b/ü', q: 'x', inside: '1', ...file } as const;
+  const file = { folder: 'x', path: '50% #1?.md', v: '20260101-000000', from: 'none', line: '7' };
+  const route = { tab: 'files', scope: 'My & notes', dir: 'a b/ü', q: 'x', inside: '1', ...file } as const;
   expect(parseRoute(formatRoute(route))).toEqual(route);
   expect(formatRoute(parseRoute(''))).toBe('#');
-  expect(parseRoute('#tab=nonsense').tab).toBe('files');
+  expect(parseRoute('#tab=nonsense').tab).toBe('history');
+  // As saved when the files were the start page.
+  expect(parseRoute('#scope=Notes&dir=Recipes').tab).toBe('files');
 });
 
 afterEach(() => vi.unstubAllGlobals());

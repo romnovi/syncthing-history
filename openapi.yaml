@@ -173,6 +173,14 @@ paths:
           in: query
           description: Include all unchanged lines.
           schema: { type: boolean, default: false }
+        - name: all
+          in: query
+          description: Use up to ten times `MAX_DIFF_BYTES` of each version, instead of that size.
+          schema: { type: boolean, default: false }
+        - name: line
+          in: query
+          description: Without `a`, the line to show if the text is too long to show all of it.
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         '200':
           description: OK
@@ -452,19 +460,24 @@ components:
 
     TextComparison:
       type: object
-      required: [kind, identical, a, b, added, removed, lines, hunks, truncated, whole_fits]
+      required: [kind, identical, a, b, limit, added, removed, lines, hunks, truncated, whole_fits]
       properties:
         kind: { type: string, const: text }
         identical: { type: boolean, description: True if both files have the same bytes. }
         a: { $ref: '#/components/schemas/TextInfo' }
         b: { $ref: '#/components/schemas/TextInfo' }
+        limit:
+          type: [integer, 'null']
+          description: |
+            Set if a version is so large that only its first part was used, up to this
+            size in bytes. Everything else here then describes only the first parts.
         added: { type: integer }
         removed: { type: integer }
         lines: { type: integer, description: Number of lines in the newer text. }
         hunks:
           type: array
           items: { $ref: '#/components/schemas/Hunk' }
-        truncated: { type: boolean, description: True if `hunks` stops at the row limit. }
+        truncated: { type: boolean, description: True if `hunks` leaves out lines because of the row limit. }
         whole_fits:
           type: boolean
           description: Whether the texts would fit within the row limit with all unchanged lines.
@@ -479,11 +492,11 @@ components:
 
     TooLarge:
       type: object
-      description: At least one of the versions is larger than `MAX_DIFF_BYTES`.
+      description: At least one of the versions is too large, and its first part is not lines of text.
       required: [kind, limit]
       properties:
         kind: { type: string, const: too_large }
-        limit: { type: integer, description: The largest size that is compared, in bytes. }
+        limit: { type: integer, description: 'The largest size that is compared as a whole, in bytes.' }
 
     TextInfo:
       type: object

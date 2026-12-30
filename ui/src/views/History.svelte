@@ -60,7 +60,7 @@
 </script>
 
 <header>
-  <a class="back" href={route.v ? href({ v: '', from: '' }) : href({ folder: '', path: '' })}>
+  <a class="back" href={route.v ? href({ v: '', from: '', line: '' }) : href({ folder: '', path: '' })}>
     {route.v ? 'All versions' : 'Back to list'}
   </a>
   <h1>{parts[1]}</h1>
@@ -83,7 +83,7 @@
       <ol class="timeline">
         {#each entries as entry, i (entry.id)}
           <li class={{ current: entry.id === 'live', gone: i === 0 && deleted }}>
-            <a href={href({ v: entry.id, from: '' })} aria-current={i === index && !missing ? 'true' : undefined}>
+            <a href={href({ v: entry.id, from: '', line: '' })} aria-current={i === index && !missing ? 'true' : undefined}>
               <strong title={entry.exact}>{entry.title}</strong>
               {#if entry.detail}<span>{entry.detail}</span>{/if}
               <span class="size">{bytes(entry.size)} <small>{growth(entry.size, entries[i + 1])}</small></span>
@@ -101,7 +101,7 @@
           <strong>{selected.title}</strong>
           <label>
             compared with
-            <select value={from} onchange={(e) => replaceRoute({ v: selected.id, from: e.currentTarget.value || 'none' })}>
+            <select value={from} onchange={(e) => replaceRoute({ v: selected.id, from: e.currentTarget.value || 'none', line: '' })}>
               <option value="">nothing, show the text</option>
               {#each entries as entry (entry.id)}
                 {#if entry !== selected}<option value={entry.id}>{entry.title}</option>{/if}
@@ -110,7 +110,7 @@
           </label>
           <a href={download(selected.id)} download>Download</a>
         </div>
-        {#key `${from}\n${selected.id}`}
+        {#key `${from}\n${selected.id}\n${route.line}`}
           <Compare {folder} {path} a={from} b={selected.id} />
         {/key}
       {/if}
