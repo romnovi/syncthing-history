@@ -139,6 +139,6 @@ HTMLImageElement.prototype.setAttribute = function (name, value) {
 
 const note = document.createElement('a');
 note.href = 'https://github.com/romnovi/syncthing-history#readme';
-note.textContent = 'Demo data · README';
+note.textContent = 'Demo data · GitHub · romnovi';
 note.className = 'demo-note';
 document.body.append(note);

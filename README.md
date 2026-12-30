@@ -10,6 +10,8 @@ Rust, that only reads your files and never changes them.
 [![Release](https://img.shields.io/github/v/release/romnovi/syncthing-history)](https://github.com/romnovi/syncthing-history/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
+About **1 MB** to download · **6 MB** of memory for 100,000 old versions · Linux on `amd64` and `arm64` · Docker or Podman
+
 **[Try the demo](https://romnovi.github.io/syncthing-history/)** in your browser, with sample data ·
 [Where to run it](#where-to-run-it) · [Run it](#run-it) · [Settings](#settings)
 
@@ -48,7 +50,8 @@ This is not a backup. Syncthing deletes old versions after a while, depending on
   take over what you need from the copy and delete it on any device.
 - **Pictures.** Look at any version, in the formats that your browser knows.
 - **Read-only.** No database, no account, and nothing is ever written.
-- **Small.** About 1 MB to download and 6 MB of memory for 100,000 versions. Disks can sleep while nobody is looking.
+- **Easy on the hardware.** While nobody has the page open, it does not read the disks, so they can sleep. See
+  [Performance](#performance).
 - **Hardened.** The server has no `unsafe` Rust code of its own. The container has no shell, needs no special rights, and
   comes with a signed record of how it was built from this repository.
 
