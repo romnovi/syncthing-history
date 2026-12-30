@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { mark, splitPath } from '../lib/format';
+  import { count, mark, splitPath } from '../lib/format';
   import { href, route } from '../lib/state.svelte';
 
   interface Props {
@@ -9,8 +9,8 @@
     location?: boolean;
     added?: boolean;
     deleted?: boolean;
-    /** A copy of a change that lost a conflict. */
-    conflict?: boolean;
+    /** How many conflicts this row stands for. */
+    conflicts?: number;
     /** Something about an old version, not about the current file. */
     old?: boolean;
     /** A search whose words are marked in the path. */
@@ -25,7 +25,7 @@
     line?: string;
   }
   const {
-    folder, path, location = true, added = false, deleted = false, conflict = false, old = false, q = '', excerpt, detail, title,
+    folder, path, location = true, added = false, deleted = false, conflicts = 0, old = false, q = '', excerpt, detail, title,
     v = '', from = '', line = '',
   }: Props = $props();
 
@@ -39,6 +39,10 @@
   {#each parts as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}
 {/snippet}
 
+{#snippet conflict()}
+  <span class="badge conflict">{conflicts > 1 ? count(conflicts, 'conflict') : 'conflict'}</span>
+{/snippet}
+
 <li>
   <a class="row" href={href({ folder, path, v, from, line })} aria-current={open ? 'true' : undefined}>
     <span class="main">
@@ -47,10 +51,12 @@
         <span class="where">{root}{root && dir ? ' / ' : ''}{@render marked(mark(dir, q))}</span>
       {/if}
       {#if excerpt}<span class="where excerpt">{@render marked(excerpt)}</span>{/if}
+      <!-- Below a name that is alone, so that there is more room for it. -->
+      {#if conflicts && !location}<span>{@render conflict()}</span>{/if}
     </span>
     {#if added}<span class="badge added">added</span>{/if}
     {#if deleted}<span class="badge">deleted</span>{/if}
-    {#if conflict}<span class="badge conflict">conflict</span>{/if}
+    {#if conflicts && location}{@render conflict()}{/if}
     {#if old}<span class="badge old">old version</span>{/if}
     <span class="detail" {title}>{detail}</span>
   </a>

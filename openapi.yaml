@@ -320,7 +320,7 @@ components:
     FileState:
       type: string
       enum: [live, deleted, unknown]
-      description: '`unknown` if the synced folder itself cannot be read.'
+      description: '`unknown` if the synced folder itself cannot be read, or if Syncthing ignores the file.'
 
     Status:
       type: object
@@ -461,7 +461,7 @@ components:
 
     FileInfo:
       type: object
-      required: [folder, path, versions, changed, state]
+      required: [folder, path, versions, changed, state, conflict_of]
       properties:
         folder: { type: string }
         path: { type: string }
@@ -470,6 +470,11 @@ components:
           type: integer
           description: When the newest version was replaced, or when the file arrived if it has none.
         state: { $ref: '#/components/schemas/FileState' }
+        conflict_of:
+          description: Set if it is a conflict copy, and still exists.
+          oneOf:
+            - { $ref: '#/components/schemas/ConflictOf' }
+            - { type: 'null' }
 
     FileList:
       type: object
@@ -495,11 +500,12 @@ components:
 
     Match:
       type: object
-      required: [folder, path, state, version, line, text]
+      required: [folder, path, state, conflict, version, line, text]
       properties:
         folder: { type: string }
         path: { type: string }
         state: { $ref: '#/components/schemas/FileState' }
+        conflict: { type: boolean, description: Whether the file is a conflict copy. }
         version:
           description: The newest version that matches.
           $ref: '#/components/schemas/VersionId'
@@ -530,7 +536,7 @@ components:
           description: Its conflict copies, the one with the latest content first.
           items: { $ref: '#/components/schemas/ConflictInfo' }
         conflict_of:
-          description: Set if this file is a conflict copy itself.
+          description: Set if this file is a conflict copy itself, and still exists.
           oneOf:
             - { $ref: '#/components/schemas/ConflictOf' }
             - { type: 'null' }

@@ -77,6 +77,7 @@ history('Notes', 'Trip to Lisbon.md', [
   [2 * DAY, trip('Flight on Friday, 9:40', 'Hotel in Alfama, two nights', 'Tram 28')],
 ]);
 conflict('Notes', 'Trip to Lisbon.md', 2 * DAY + 20 * MINUTE, 'ABCDEFG', trip('Flight on Friday', 'Hotel in Alfama, three nights', 'Bring the camera'));
+conflict('Notes', 'Trip to Lisbon.md', 8 * DAY + 20 * MINUTE, 'HIJKLMN', trip('Flight on Friday', 'Ask Ana for tips'));
 // Deleted on one device while it was changed on another.
 conflict('Notes', 'Recipes/Pancakes.txt', 3 * DAY, 'HIJKLMN', 'Flour, milk, a pinch of salt.\n');
 

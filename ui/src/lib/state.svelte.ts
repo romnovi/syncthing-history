@@ -34,6 +34,8 @@ export const layout = $state({
   list: Number(localStorage.getItem('list-width')) || 0,
   /** Deleted files among the others. */
   deleted: localStorage.getItem('deleted') === 'show',
+  /** Conflict copies together with their file, not in rows of their own. */
+  grouped: localStorage.getItem('conflicts') !== 'apart',
 });
 
 export function setLayout(split: boolean) {
@@ -49,6 +51,11 @@ export function setListWidth(pixels: number) {
 export function showDeleted(show: boolean) {
   layout.deleted = show;
   localStorage.setItem('deleted', show ? 'show' : 'hide');
+}
+
+export function groupConflicts(group: boolean) {
+  layout.grouped = group;
+  localStorage.setItem('conflicts', group ? 'grouped' : 'apart');
 }
 
 const THEMES = ['auto', 'light', 'dark'] as const;

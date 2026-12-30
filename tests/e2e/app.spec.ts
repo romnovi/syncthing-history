@@ -95,7 +95,7 @@ test('new files are listed as added', async ({ page, isMobile }) => {
 test('the page starts with the history, grouped by time', async ({ page }) => {
   await page.goto(process.env.BASE_URL!);
   const tabs = page.getByRole('navigation', { name: 'Lists' }).getByRole('link');
-  await expect(tabs).toHaveText(['History', 'Files', 'Conflicts 2']);
+  await expect(tabs).toHaveText(['History', 'Files', 'Conflicts 3']);
   await expect(tabs.first()).toHaveAttribute('aria-current', 'page');
   const periods = list(page).getByRole('heading');
   await expect(periods.first()).toHaveText('today');
@@ -115,9 +115,9 @@ test('conflicts are listed and compared with the current file', async ({ page, i
   await page.getByRole('link', { name: /^Conflicts/ }).click();
   await expect(list(page)).toContainText('Two devices changed the same file');
   const found = list(page).getByRole('link', { name: /Lisbon|Pancakes/ });
-  await expect(found).toHaveCount(2);
+  await expect(found).toHaveCount(3);
   await expect(found.filter({ hasText: 'Pancakes.txt' })).toContainText(`The change from ${await device(page, 'HIJKLMN', 'Phone')} won`);
-  await found.filter({ hasText: 'Trip to Lisbon.md' }).click();
+  await found.filter({ hasText: 'Trip to Lisbon.md' }).first().click();
   const about = detail(page).getByRole('region', { name: 'About this conflict' });
   await expect(about.getByRole('term')).toHaveText([/^− Trip to Lisbon\.md$/, /^\+ Trip to Lisbon\.sync-conflict-\d{8}-\d{6}-ABCDEFG\.md$/]);
   await expect(about.getByRole('definition').first()).toHaveText(`The current file. The change from ${await device(page, 'ABCDEFG', 'Laptop')} won.`);
@@ -127,12 +127,12 @@ test('conflicts are listed and compared with the current file', async ({ page, i
   await expect(changes(page).getByRole('combobox')).toHaveValue('live');
 
   // It can be compared with older versions as well, but it is not one of them.
-  await changes(page).getByRole('combobox').selectOption({ index: 2 });
+  await changes(page).getByRole('combobox').selectOption({ index: 3 });
   await expect(rows(page).filter({ hasText: 'Tram 28' })).toHaveCount(0);
   await expect(about).not.toContainText('only in the copy');
   if (isMobile) await page.getByRole('link', { name: 'All versions' }).click();
-  await expect(detail(page)).toContainText('1 saved version, 1 conflict copy');
-  await expect(detail(page).getByRole('list', { name: 'Conflict copies' }).getByRole('listitem')).toHaveCount(1);
+  await expect(detail(page)).toContainText('1 saved version, 2 conflict copies');
+  await expect(detail(page).getByRole('list', { name: 'Conflict copies' }).getByRole('listitem')).toHaveCount(2);
   await versions(page).filter({ hasText: 'Current file' }).getByRole('link').click();
   await expect(rows(page).filter({ hasText: 'Tram 28' })).toHaveText(/\+- Tram 28/);
   await expect(about).toHaveCount(0);
@@ -152,18 +152,57 @@ test('a conflict copy is shown when a deletion won', async ({ page, isMobile }) 
 
 test('conflicts are marked in the history, and a copy leads to its file', async ({ page, isMobile }) => {
   await openGroups(page);
-  const found = list(page).getByRole('link', { name: /Trip to Lisbon\.md.*conflict/ });
-  await expect(found).toHaveCount(1);
+  const all = list(page).getByRole('link', { name: /Trip to Lisbon\.md.*conflict/ });
+  await expect(all).toHaveCount(2);
+  const found = all.and(page.locator('[href*="ABCDEFG"]'));
+  await expect(found.getByText('conflict', { exact: true })).toHaveCSS('font-size', '12px');
   await found.click();
   await expect(rows(page).filter({ hasText: 'Bring the camera' })).toHaveText(/\+- Bring the camera/);
   if (isMobile) await page.goto(`${process.env.BASE_URL}/#tab=history`);
 
-  await page.getByRole('searchbox').fill('lisbon sync-conflict');
-  await list(page).getByRole('link', { name: 'sync-conflict' }).click();
+  await page.getByRole('searchbox').fill('lisbon sync-conflict abcdefg');
+  const copy = list(page).getByRole('link', { name: 'sync-conflict' });
+  await expect(copy.getByText('conflict', { exact: true })).toBeVisible();
+  await copy.click();
   await expect(detail(page)).toContainText('This is a conflict copy.');
   await page.getByRole('link', { name: 'Compare it with Trip to Lisbon.md' }).click();
   await expect(detail(page).getByRole('heading', { name: 'Trip to Lisbon.md' })).toBeVisible();
   await expect(rows(page).filter({ hasText: 'Tram 28' })).toHaveText(/−- Tram 28/);
+});
+
+test('conflict copies are grouped with their file, or listed one by one', async ({ page, isMobile }) => {
+  await page.goto(`${process.env.BASE_URL}/#tab=files&scope=Notes`);
+  const group = page.getByRole('checkbox', { name: 'Group conflicts' });
+  const found = list(page).getByRole('listitem').filter({ hasText: 'Trip to Lisbon' });
+  await expect(group).toBeChecked();
+  await expect(found).toHaveText(/^Trip to Lisbon\.md\s*2 conflicts\s*1 version/);
+  await found.getByRole('link').click();
+  await expect(detail(page).getByRole('list', { name: 'Conflict copies' }).getByRole('listitem')).toHaveCount(2);
+  if (isMobile) await page.goto(`${process.env.BASE_URL}/#tab=files&scope=Notes`);
+
+  await group.uncheck();
+  await expect(found).toHaveCount(3);
+  await expect(found.filter({ has: page.getByText('conflict', { exact: true }) })).toHaveCount(2);
+  await page.reload();
+  await expect(group).not.toBeChecked();
+  await expect(found).toHaveCount(3);
+  await group.check();
+  await expect(found).toHaveCount(1);
+
+  // Its file is gone, so the copy must not disappear as well.
+  await list(page).getByRole('link', { name: /^Recipes/ }).click();
+  await expect(list(page).getByRole('listitem').filter({ hasText: 'Pancakes.sync-conflict-' })).toHaveCount(1);
+
+  // Where there are no conflicts, there is nothing to group.
+  await page.goto(`${process.env.BASE_URL}/#tab=files&scope=Photos`);
+  await expect(page.getByRole('checkbox', { name: 'Show deleted files' })).toBeVisible();
+  await expect(group).toHaveCount(0);
+
+  // A search finds the copies themselves.
+  await page.getByRole('searchbox').fill('bring the camera');
+  await page.getByRole('combobox', { name: 'Folder' }).selectOption('Notes');
+  await page.getByRole('checkbox', { name: /Search inside/ }).check();
+  await expect(list(page).getByRole('link', { name: /Trip to Lisbon\.sync-conflict-.*conflict/ })).toHaveCount(1);
 });
 
 test('without conflicts there is no tab for them', async ({ page }) => {
@@ -599,8 +638,11 @@ test('a long history is loaded only as far as needed', { tag: '@server' }, async
   // The last group goes on when it is open.
   const before = requests;
   await last.click();
-  await list(page).evaluate((element) => element.scrollTo(0, element.scrollHeight));
-  await expect.poll(() => requests).toBeGreaterThan(before);
+  // Again until it works, as the rows are drawn some time after the click.
+  await expect.poll(async () => {
+    await list(page).evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    return requests;
+  }).toBeGreaterThan(before);
 });
 
 test('closing a very long group shows what is older', { tag: '@server' }, async ({ page }) => {

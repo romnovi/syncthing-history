@@ -432,13 +432,20 @@ summary span {
 }
 
 /* At the bottom of the pane, however long the list is. */
-.option.bottom {
+.list .bottom {
   position: sticky;
   bottom: 0;
   margin-top: auto;
   border-top: 1px solid var(--line);
-  border-bottom: 0;
   background: var(--panel);
+}
+
+.bottom .option {
+  border: 0;
+}
+
+.bottom .option + .option {
+  padding-top: 0;
 }
 
 /* Stays in view at the bottom of the list, however long that is. */
@@ -461,7 +468,7 @@ summary span {
   accent-color: var(--accent);
 }
 
-.row .badge.conflict {
+.badge.conflict {
   background: var(--warning-bg);
   color: var(--warning);
 }
@@ -530,7 +537,7 @@ main > header {
   font-size: 13px;
 }
 
-.conflict {
+.about-conflict {
   margin-bottom: 16px;
   padding: 10px 14px;
   border: 1px solid var(--line);
@@ -539,23 +546,23 @@ main > header {
   font-size: 14px;
 }
 
-.conflict p,
-.conflict dl {
+.about-conflict p,
+.about-conflict dl {
   margin: 0;
 }
 
-.conflict dt {
+.about-conflict dt {
   margin-top: 8px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.conflict dd {
+.about-conflict dd {
   margin: 0 0 0 1.1em;
   color: var(--muted);
 }
 
-.conflict dl + p {
+.about-conflict dl + p {
   margin-top: 10px;
 }
 

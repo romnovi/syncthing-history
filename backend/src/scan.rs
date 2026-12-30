@@ -2,6 +2,7 @@
 
 use crate::{
     config::ScanEntry,
+    conflicts::ConflictCopy,
     files,
     ignore::Ignore,
     index::{Index, UNKNOWN, Version},
@@ -271,6 +272,10 @@ impl Scanner<'_> {
             // Syncthing keeps the time a file was written, so only the file system
             // knows when it got here. If it does not, the time of writing has to do.
             let arrived = files::created(&entry.path()).unwrap_or(meta.mtime());
+            let arrived = match ConflictCopy::parse(&name).and_then(|copy| copy.made.to_unix(self.tz)) {
+                Some(made) => conflict_time(arrived, made, meta.ctime()),
+                None => arrived,
+            };
             return Entry::Item(name, Item::Current(arrived));
         }
         let (name, tag) = untag(&name);
@@ -282,9 +287,29 @@ impl Scanner<'_> {
     }
 }
 
+/// When a conflict arose here. If this device made the copy, it renamed the file, which
+/// is as old as before. The time in the name is then right. If another device did, that
+/// can be in another time zone, but never after the last change to the file's entry.
+fn conflict_time(arrived: i64, made: i64, entry_changed: i64) -> i64 {
+    made.min(entry_changed).max(arrived)
+}
+
 /// Syncthing's own files, and downloads that are not complete yet.
 fn is_internal(name: &str) -> bool {
     matches!(name, VERSIONS_DIR | MARKER | ".stignore")
         || name.starts_with(".syncthing.")
         || name.starts_with("~syncthing~")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflicts_are_dated_when_they_arose() {
+        // Made here from an old file, and received from a device whose clock is ahead or behind.
+        assert_eq!(conflict_time(1000, 5000, 5001), 5000);
+        assert_eq!(conflict_time(5000, 9000, 5001), 5001);
+        assert_eq!(conflict_time(5000, 2000, 5001), 5000);
+    }
 }

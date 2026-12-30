@@ -36,12 +36,20 @@ pub struct Folder {
 pub struct Snapshot {
     pub folders: Arc<Vec<Folder>>,
     pub problems: Vec<String>,
-    /// The first seven characters of the IDs of devices, and their names.
-    pub devices: Vec<(String, String)>,
+    pub devices: Devices,
     /// Unix time the scan finished; `None` before the first one.
     pub scanned: Option<i64>,
     /// Goes up whenever there is something new, so at least once per scan.
     pub number: u64,
+}
+
+/// What Syncthing said about the user's devices.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Devices {
+    /// The first seven characters of their IDs, and their names.
+    pub names: Vec<(String, String)>,
+    /// Why it could not be asked.
+    pub problem: Option<String>,
 }
 
 /// The file as it is now, outside the version directory.
@@ -181,31 +189,37 @@ impl Scan {
 
         let folders = Arc::new(folders);
         let before = self.0.snapshot();
-        let publish = |problems, devices| {
+        let publish = |devices: &Devices| {
             let mut state = self.0.state();
-            let number = state.snapshot.number + 1;
-            state.snapshot =
-                Arc::new(Snapshot { folders: folders.clone(), problems, devices, scanned: Some(now), number });
+            state.snapshot = Arc::new(Snapshot {
+                folders: folders.clone(),
+                problems: problems.clone(),
+                devices: devices.clone(),
+                scanned: Some(now),
+                number: state.snapshot.number + 1,
+            });
             state.finished = Some(Instant::now());
         };
         // Syncthing is only asked if there is a conflict, as the names are not shown
         // anywhere else.
         let conflicts = folders.iter().any(|f| f.index.conflicts().len() > 0);
         let Some(syncthing) = config.syncthing.as_ref().filter(|_| conflicts) else {
-            return publish(problems, Vec::new());
+            return publish(&Devices::default());
         };
-        // After a restart of the machine, Syncthing may only be starting too. The files
-        // can be seen while waiting for it.
-        let mut patience = Duration::ZERO;
-        if before.scanned.is_none() {
-            publish(problems.clone(), Vec::new());
-            patience = STARTUP;
-        }
-        let devices = syncthing.device_names(patience).unwrap_or_else(|e| {
-            problems.push(format!("Cannot get the names of your devices from Syncthing: {e}"));
+        // The files can be seen while waiting for the answer.
+        publish(&before.devices);
+        // After a restart of the machine, Syncthing may only be starting too.
+        let patience = if before.scanned.is_none() { STARTUP } else { Duration::ZERO };
+        let devices = match syncthing.device_names(patience) {
+            Ok(names) => Devices { names, problem: None },
             // It may just be restarting, so the names from before are still right.
-            before.devices.clone()
-        });
-        publish(problems, devices);
+            Err(e) => Devices {
+                names: before.devices.names.clone(),
+                problem: Some(format!("Cannot get the names of your devices from Syncthing: {e}")),
+            },
+        };
+        if devices != before.devices {
+            publish(&devices);
+        }
     }
 }

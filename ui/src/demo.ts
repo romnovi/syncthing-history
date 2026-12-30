@@ -67,14 +67,14 @@ async function start() {
   }
 
   function searchText(wanted: string[], list: FileInfo[]): MatchList {
-    const matches = list.flatMap(({ folder, path, state }): Match[] => {
+    const matches = list.flatMap(({ folder, path, state, conflict_of }): Match[] => {
       const { live, versions } = known.get(key(`versions?${new URLSearchParams({ folder, path })}`)) as FileVersions;
       for (const id of [...(live ? ['live'] : []), ...versions.map((v) => v.id)]) {
         const text = new TextDecoder().decode(bytes(content.get(`${folder}\n${path}\n${id}`)!.data));
         if (text.includes('\0')) continue;
         const lines = text.split('\n');
         const line = lines.findIndex((l) => wanted.every((word) => l.toLowerCase().includes(word)));
-        if (line >= 0) return [{ folder, path, state, version: id, line: line + 1, text: lines[line]!.trim() }];
+        if (line >= 0) return [{ folder, path, state, conflict: !!conflict_of, version: id, line: line + 1, text: lines[line]!.trim() }];
       }
       return [];
     });

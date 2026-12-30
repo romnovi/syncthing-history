@@ -184,15 +184,20 @@ async function main() {
   change(target, 'ours', '2026-01-01 10:00:00');
   target.sh(`cd /var/syncthing/data/${folder}; echo ours > '${added}'; touch -d '2026-01-01 10:00:00' '${added}'`);
   await Promise.all([source, target].map((node) => node.api(`db/scan?folder=${folder}`, 'POST')));
+  const apart = Math.floor(Date.now() / 1000);
   await source.api('system/resume', 'POST');
   const conflicts = both.concat(added);
   const listed = await until('the conflicts', async () => {
     await fetch(`${base}/api/scans`, { method: 'POST' });
+    // The names of the devices come last.
+    await until('the end of the scan', async () => !(await get('status')).scanning);
     const found = (await get(`conflicts?folder=${folder}`)).conflicts;
     return found.length === conflicts.length && found;
   });
   assert.deepEqual(listed.map((c) => c.path).sort(), [...conflicts].sort());
-  for (const { path, version, state, winner } of listed) {
+  for (const { path, version, state, winner, changed } of listed) {
+    // The copies are files from before, under a new name.
+    assert.ok(changed >= apart && changed <= Date.now() / 1000, `${path}: conflict at ${changed}, not after ${apart}`);
     // The device in the name of the copy is not the one that wrote it. Syncthing knows what it is called.
     assert.deepEqual(winner, { id: source.id.slice(0, 7), name: 'The source' }, path);
     const query = new URLSearchParams({ folder, path });

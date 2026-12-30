@@ -18,7 +18,7 @@
       path={item.path}
       added={item.kind === 'added'}
       deleted={item.kind === 'deleted'}
-      conflict={item.kind === 'conflict'}
+      conflicts={item.kind === 'conflict' ? 1 : 0}
       detail={['today', 'yesterday'].includes(period) ? time(item.time) : day(item.time)}
       title={fullTime(item.time)}
       v={item.to ?? item.from ?? ''}

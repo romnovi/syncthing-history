@@ -32,7 +32,7 @@ image: ## Build the container image for this machine
 	$(CONTAINER_TOOL) build -f Containerfile -t $(IMAGE) .
 
 run: image sample ## Build the image and run it on ./sample
-	SYNCTHING_DATA=./sample $(CONTAINER_TOOL) compose up syncthing-history
+	SYNCTHING_DATA=./sample SYNCTHING_API_KEY= $(CONTAINER_TOOL) compose up syncthing-history
 
 e2e: image ## Browser tests against the image
 	cd tests/e2e && pnpm install && pnpm exec playwright install --only-shell chromium && pnpm test

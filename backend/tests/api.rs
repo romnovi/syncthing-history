@@ -196,11 +196,55 @@ async fn conflict_copies_belong_to_their_file() {
     assert_eq!((of_kind("conflict").len(), of_kind("added").len()), (3, 0));
     assert!(of_kind("conflict").iter().any(|i| i["path"] == "gone" && i["to"] == first && i["from"] == Value::Null));
 
+    // The copies themselves. One that was deleted has nothing to be compared with any more.
+    let of = async |copy: &str| {
+        ok(&app, &format!("/api/versions?folder=n&path=sub/a.sync-conflict-{copy}.md")).await["conflict_of"].clone()
+    };
+    assert_eq!(of("20260102-000000-BBBBBBB").await, json!({"path": "sub/a.md", "version": second}));
+    assert_eq!(of("20260103-000000-CCCCCCC").await, Value::Null);
+    let files = &ok(&app, "/api/files?q=sub").await["files"];
+    let copies: Vec<_> = column(files, "conflict_of").into_iter().filter(|c| !c.is_null()).collect();
+    assert_eq!(
+        copies,
+        [&json!({"path": "sub/a.md", "version": first}), &json!({"path": "sub/a.md", "version": second})]
+    );
+    assert_eq!(column(&ok(&app, "/api/matches?q=theirs").await["matches"], "conflict"), [true]);
+    // They arose at the time in their names, although the files are older.
+    for conflict in ok(&app, "/api/conflicts").await["conflicts"].as_array().unwrap() {
+        assert!(conflict["changed"].as_i64().unwrap() >= 1_767_225_600, "{conflict}");
+    }
+
     // One is resolved, before the next scan has seen it.
     fs::remove_file(f.0.join("n/sub/a.sync-conflict-20260101-000000-AAAAAAA.md")).unwrap();
     assert_eq!(ok(&app, "/api/conflicts").await["conflicts"].as_array().unwrap().len(), 2);
     let file = ok(&app, "/api/versions?folder=n&path=sub/a.md").await;
     assert_eq!(column(&file["conflicts"], "id"), [second]);
+}
+
+#[tokio::test]
+async fn a_conflict_copy_does_not_reveal_an_ignored_file() {
+    let f = Fixture::new();
+    f.file("n/.stfolder/marker", "", 1).file("n/.stignore", "secret.yml\n", 1).file("n/secret.yml", "password", 1000);
+    let copies =
+        ["secret.sync-conflict-20260101-000000-AAAAAAA.yml", ".sync-conflict-20260101-000000-AAAAAAA.stignore"];
+    for copy in copies {
+        f.file(&format!("n/{copy}"), "copy", 1000);
+    }
+    let app = f.app(&[]);
+    let id = "conflict-20260101-000000-AAAAAAA";
+    for path in ["secret.yml", ".stignore"] {
+        let file = ok(&app, &format!("/api/versions?folder=n&path={path}")).await;
+        assert_eq!((&file["state"], &file["live"]), (&json!("unknown"), &Value::Null), "{path}");
+        assert_eq!(ok(&app, &format!("/api/text?folder=n&path={path}&version={id}")).await["text"], json!(["copy"]));
+        for uri in [
+            format!("/api/content?folder=n&path={path}&version=live"),
+            format!("/api/text?folder=n&path={path}&version=live"),
+            format!("/api/diff?folder=n&path={path}&from={id}&to=live"),
+        ] {
+            assert_eq!(get(&app, &uri).await.0, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+    assert_eq!(column(&ok(&app, "/api/conflicts").await["conflicts"], "state"), ["unknown", "unknown"]);
 }
 
 /// Answers one request, and returns it.
@@ -282,7 +326,9 @@ async fn files_are_shown_while_syncthing_starts() {
     let syncthing = std::thread::spawn(move || {
         drop(listener.accept().unwrap());
         wait.recv().unwrap();
-        answer(&listener, "HTTP/1.0 200 OK\r\n\r\n[{\"deviceID\": \"AAAAAAA-2222222\", \"name\": \"Phone\"}]")
+        answer(&listener, "HTTP/1.0 200 OK\r\n\r\n[{\"deviceID\": \"AAAAAAA-2222222\", \"name\": \"Phone\"}]");
+        wait.recv().unwrap();
+        answer(&listener, "HTTP/1.0 200 OK\r\n\r\n[{\"deviceID\": \"AAAAAAA-2222222\", \"name\": \"Tablet\"}]");
     });
     let store = f.store(&[("SYNCTHING_URL", &url), ("SYNCTHING_API_KEY", "secret")]);
     let scan = store.start_scan(true).unwrap();
@@ -303,6 +349,18 @@ async fn files_are_shown_while_syncthing_starts() {
     // The page loads its lists again when this number changes.
     assert_ne!(scanned(&app).await["scan"], status["scan"]);
     assert_eq!(name().await, "Phone");
+
+    // Later scans do not wait for it either, and keep the names meanwhile.
+    f.file("n/new.md", "x", 1);
+    send(&app, "post", "/api/scans").await;
+    while ok(&app, "/api/files?q=new.md").await["files"] == json!([]) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(ok(&app, "/api/status").await["scanning"], true);
+    assert_eq!(name().await, "Phone");
+    ready.send(()).unwrap();
+    scanned(&app).await;
+    assert_eq!(name().await, "Tablet");
     syncthing.join().unwrap();
     scan.join().unwrap();
 }
@@ -601,9 +659,9 @@ async fn searches_inside_text_files() {
     assert_eq!(
         body["matches"],
         json!([
-            {"folder": "a", "path": "notes.md", "state": "live", "version": "live", "line": 2, "text": "Oat Milk"},
-            {"folder": "a", "path": "utf16.txt", "state": "live", "version": "live", "line": 1, "text": "milk"},
-            {"folder": "b", "path": "gone.md", "state": "deleted", "version": "20260101-000001", "line": 3, "text": "milk"},
+            {"folder": "a", "path": "notes.md", "state": "live", "conflict": false, "version": "live", "line": 2, "text": "Oat Milk"},
+            {"folder": "a", "path": "utf16.txt", "state": "live", "conflict": false, "version": "live", "line": 1, "text": "milk"},
+            {"folder": "b", "path": "gone.md", "state": "deleted", "conflict": false, "version": "20260101-000001", "line": 3, "text": "milk"},
         ])
     );
     assert_eq!((&body["searched"], &body["total"], &body["next"]), (&json!(6), &json!(6), &Value::Null));
@@ -612,7 +670,7 @@ async fn searches_inside_text_files() {
     let body = ok(&app, "/api/matches?q=eggs").await;
     assert_eq!(
         body["matches"],
-        json!([{"folder": "a", "path": "notes.md", "state": "live", "version": "20260101-000002", "line": 2, "text": "and eggs"}])
+        json!([{"folder": "a", "path": "notes.md", "state": "live", "conflict": false, "version": "20260101-000002", "line": 2, "text": "and eggs"}])
     );
     assert_eq!(ok(&app, "/api/matches?q=bacon").await["matches"], json!([]), "not a text");
 

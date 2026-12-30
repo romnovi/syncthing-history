@@ -44,6 +44,7 @@
       excerpt={mark(m.text, q)}
       old={m.version !== 'live' && m.state !== 'deleted'}
       deleted={m.state === 'deleted'}
+      conflicts={m.conflict && m.state !== 'deleted' ? 1 : 0}
       detail="line {m.line.toLocaleString('en')}"
       v={m.version}
       from="none"

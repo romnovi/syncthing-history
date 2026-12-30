@@ -1,11 +1,12 @@
 <script lang="ts">
   import { bytes, count } from '../lib/format';
-  import { href, layout, showDeleted, status } from '../lib/state.svelte';
+  import { groupConflicts, href, layout, showDeleted, status } from '../lib/state.svelte';
   import Directory from './Directory.svelte';
 
   const { scope, dir }: { scope: string; dir: string } = $props();
 
   const folder = $derived(scope || (status.info?.folders.length === 1 ? status.info.folders[0]!.name : ''));
+  const conflicts = $derived(status.info?.folders.find((f) => f.name === folder)?.conflicts);
   const crumbs = $derived(dir ? dir.split('/') : []);
 </script>
 
@@ -33,8 +34,16 @@
   {#key `${folder}\n${dir}`}
     <Directory {folder} {dir} />
   {/key}
-  <label class="option bottom">
-    <input type="checkbox" checked={layout.deleted} onchange={(event) => showDeleted(event.currentTarget.checked)} />
-    Show deleted files
-  </label>
+  <div class="bottom">
+    <label class="option">
+      <input type="checkbox" checked={layout.deleted} onchange={(event) => showDeleted(event.currentTarget.checked)} />
+      Show deleted files
+    </label>
+    {#if conflicts}
+      <label class="option">
+        <input type="checkbox" checked={layout.grouped} onchange={(event) => groupConflicts(event.currentTarget.checked)} />
+        Group conflicts
+      </label>
+    {/if}
+  </div>
 {/if}

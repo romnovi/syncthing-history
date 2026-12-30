@@ -43,8 +43,9 @@ impl Syncthing {
             return Err("SYNCTHING_API_KEY: contains characters that a key cannot have".into());
         }
         let url = given(url).ok_or("SYNCTHING_URL: required with SYNCTHING_API_KEY")?;
-        let (address, path) = parse_url(&url)
-            .ok_or_else(|| format!("SYNCTHING_URL: cannot read {url:?}, expected a URL like http://syncthing:8384"))?;
+        // It may contain a password, so the message must not show it either.
+        let (address, path) =
+            parse_url(&url).ok_or("SYNCTHING_URL: expected a URL like http://syncthing:8384, without a login")?;
         Ok(Some(Syncthing { address, path, key }))
     }
 
@@ -111,7 +112,12 @@ fn parse_url(url: &str) -> Option<(String, String)> {
     let uri: Uri = url.parse().ok()?;
     let authority = uri.authority()?;
     let plain = uri.scheme_str() == Some("http") && !authority.as_str().contains('@') && uri.query().is_none();
-    let address = format!("{}:{}", authority.host(), authority.port_u16().unwrap_or(80));
+    // A port that is too large would count as none, and the key would be sent elsewhere.
+    let port = match authority.port_u16() {
+        None if authority.as_str() == authority.host() => 80,
+        port => port?,
+    };
+    let address = format!("{}:{port}", authority.host());
     plain.then(|| (address, uri.path().trim_end_matches('/').to_owned()))
 }
 
@@ -129,9 +135,16 @@ mod tests {
         ] {
             assert_eq!(parse_url(url), Some((address.into(), path.into())), "{url}");
         }
-        for url in
-            ["syncthing:8384", "https://syncthing:8384", "http://a:b@syncthing", "http://a/?b", "http://a b", "/"]
-        {
+        for url in [
+            "syncthing:8384",
+            "https://syncthing:8384",
+            "http://a:b@syncthing",
+            "http://a/?b",
+            "http://a b",
+            "/",
+            "http://a:83840",
+            "http://a:",
+        ] {
             assert_eq!(parse_url(url), None, "{url}");
         }
     }
@@ -142,7 +155,8 @@ mod tests {
         assert!(new("http://syncthing:8384", " ").unwrap().is_none());
         assert!(new("http://syncthing:8384", "secret").unwrap().is_some());
         assert!(new("", "secret").err().unwrap().starts_with("SYNCTHING_URL"));
-        assert!(new("ftp://syncthing", "secret").err().unwrap().starts_with("SYNCTHING_URL"));
+        let error = new("http://user:hunter2@syncthing", "secret").err().unwrap();
+        assert!(error.starts_with("SYNCTHING_URL") && !error.contains("hunter2"), "{error}");
         let error = new("http://syncthing:8384", "secret\r\nX: y").err().unwrap();
         assert!(error.starts_with("SYNCTHING_API_KEY") && !error.contains("secret"), "{error}");
     }

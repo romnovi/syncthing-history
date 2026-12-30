@@ -29,7 +29,7 @@ export interface ApiError {
 export type VersionId = string;
 
 /**
- * `unknown` if the synced folder itself cannot be read.
+ * `unknown` if the synced folder itself cannot be read, or if Syncthing ignores the file.
  */
 export type FileState = 'live' | 'deleted' | 'unknown';
 export interface FolderInfo {
@@ -152,6 +152,13 @@ export interface Subdirectory {
   files: number;
 }
 
+export interface ConflictOf {
+  /** The file that it is a copy of. */
+  path: string;
+  /** The id of the copy among the versions of that file. */
+  version: VersionId;
+}
+
 export interface FileInfo {
   folder: string;
   path: string;
@@ -160,6 +167,8 @@ export interface FileInfo {
   /** When the newest version was replaced, or when the file arrived if it has none. */
   changed: number;
   state: FileState;
+  /** Set if it is a conflict copy, and still exists. */
+  conflict_of: ConflictOf | null;
 }
 
 export interface Directory {
@@ -179,6 +188,8 @@ export interface Match {
   folder: string;
   path: string;
   state: FileState;
+  /** Whether the file is a conflict copy. */
+  conflict: boolean;
   /** The newest version that matches. */
   version: VersionId;
   /** Number of the first line that matches, counted from 1. */
@@ -214,13 +225,6 @@ export interface ConflictInfo {
   winner: Winner;
 }
 
-export interface ConflictOf {
-  /** The file that it is a copy of. */
-  path: string;
-  /** The id of the copy among the versions of that file. */
-  version: VersionId;
-}
-
 export interface FileVersions {
   folder: string;
   path: string;
@@ -236,7 +240,7 @@ export interface FileVersions {
   versions: VersionInfo[];
   /** Its conflict copies, the one with the latest content first. */
   conflicts: ConflictInfo[];
-  /** Set if this file is a conflict copy itself. */
+  /** Set if this file is a conflict copy itself, and still exists. */
   conflict_of: ConflictOf | null;
 }
 

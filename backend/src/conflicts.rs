@@ -22,6 +22,8 @@ pub struct ConflictCopy {
     pub id: String,
     /// The first characters of the ID of the device whose change won.
     pub winner: Option<String>,
+    /// When it was made, in the time zone of the device that did it.
+    pub made: Tag,
 }
 
 impl ConflictCopy {
@@ -33,9 +35,15 @@ impl ConflictCopy {
         let (label, extension) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
         // The extension starts at the last dot of a name, so it cannot have another.
         let is_copy = is_label(label) && !extension[extension.len().min(1)..].contains('.');
+        let made = Tag::parse(label.get(..TIME)?)?;
         let original = format!("{}{extension}", &path[..mark]);
         let winner = label.get(TIME + 1..).filter(|device| !device.is_empty()).map(Into::into);
-        (is_copy && original.len() > name).then(|| ConflictCopy { original, id: format!("{PREFIX}{label}"), winner })
+        (is_copy && original.len() > name).then(|| ConflictCopy {
+            original,
+            id: format!("{PREFIX}{label}"),
+            winner,
+            made,
+        })
     }
 }
 
@@ -78,9 +86,10 @@ mod tests {
             ("unknown.sync-conflict-20261230-174542-.txt", "unknown.txt", "conflict-20261230-174542-"),
         ] {
             let winner = id.ends_with("POHDJWO").then(|| "POHDJWO".into());
+            let made = Tag::parse(&id[PREFIX.len()..][..TIME]).unwrap();
             assert_eq!(
                 ConflictCopy::parse(copy),
-                Some(ConflictCopy { original: original.into(), id: id.into(), winner }),
+                Some(ConflictCopy { original: original.into(), id: id.into(), winner, made }),
                 "{copy}"
             );
         }

@@ -44,6 +44,19 @@ export function winnerOf(winner: { id: string; name: string | null } | null): st
   return `The change from ${winner.name ?? `device ${winner.id}`} won`;
 }
 
+/**
+ * Leaves out the conflict copies of files that are in the list too, and says how many
+ * there are of each. A copy whose file is not in the list stays, or nobody would see it.
+ */
+export function groupCopies<T extends { path: string; conflict_of: { path: string } | null }>(files: T[]) {
+  const byPath = new Map(files.map((file) => [file.path, { file, copies: 0 }]));
+  for (const { conflict_of } of files) {
+    const original = conflict_of && byPath.get(conflict_of.path);
+    if (original) original.copies++;
+  }
+  return [...byPath.values()].filter(({ file }) => !file.conflict_of || !byPath.has(file.conflict_of.path));
+}
+
 /** The words of a search, in lower case. */
 export const words = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
 

@@ -192,6 +192,15 @@ fn find_file<'a>(snapshot: &'a Snapshot, folder: &str, path: &str) -> Result<Fou
     Ok(Found { folder, path, file, copies })
 }
 
+/// The current file, which may not be in the index if there is a conflict copy of it.
+/// If it exists nevertheless, Syncthing may ignore it, and nothing may be told about it.
+fn current(folder: &Folder, path: &str) -> Live {
+    match folder.live(path) {
+        Live::File { .. } if folder.index.find(path).is_none() => Live::Unknown,
+        live => live,
+    }
+}
+
 /// The `next` value of an earlier answer. Empty or missing for the first one.
 fn parse_cursor<T: FromStr>(cursor: Option<&str>) -> Result<Option<T>, ApiError> {
     let cursor = cursor.filter(|c| !c.is_empty()).map(str::parse).transpose();
@@ -245,7 +254,7 @@ async fn status(State(store): State<App>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         folders: snapshot.folders.iter().map(info).collect(),
-        problems: snapshot.problems.clone(),
+        problems: snapshot.problems.iter().chain(&snapshot.devices.problem).cloned().collect(),
         scanning,
         scanned: snapshot.scanned,
         scan: snapshot.number,
@@ -387,7 +396,10 @@ async fn conflicts(State(store): State<App>, Params(q): Params<ConflictsQuery>) 
         let wanted = folder_filter(snapshot, q.folder.as_deref())?;
         let folders = snapshot.folders.iter().enumerate().filter(|(f, _)| wanted.is_none_or(|w| w == *f));
         let mut copies: Vec<_> = folders.flat_map(|(_, f)| f.index.conflicts().map(move |copy| (f, copy))).collect();
-        copies.sort_by_key(|(folder, copy)| Reverse(folder.index.changed(*copy)));
+        // Copies that arrived together, such as in a new folder, by the time in their names.
+        copies.sort_by_cached_key(|(folder, copy)| {
+            Reverse((folder.index.changed(*copy), ConflictCopy::parse(folder.index.path(*copy)).map(|c| c.made)))
+        });
         let truncated = copies.len() > MAX_CONFLICTS;
         copies.truncate(MAX_CONFLICTS);
         let info = |(folder, copy): (&Folder, usize)| {
@@ -400,10 +412,10 @@ async fn conflicts(State(store): State<App>, Params(q): Params<ConflictsQuery>) 
             let mut copy = ConflictCopy::parse(path)?;
             Some(Conflict {
                 folder: folder.name.clone(),
-                winner: winner(&mut copy, &snapshot.devices),
+                winner: winner(&mut copy, &snapshot.devices.names),
                 version: copy.id,
                 changed,
-                state: state(folder.live(&copy.original)),
+                state: state(current(folder, &copy.original)),
                 path: copy.original,
             })
         };
@@ -444,6 +456,8 @@ struct FileInfo {
     changed: i64,
     /// `live`, `deleted` or `unknown`.
     state: &'static str,
+    /// Set if it is a conflict copy, and still exists.
+    conflict_of: Option<ConflictOf>,
 }
 
 fn state(live: Live) -> &'static str {
@@ -456,13 +470,23 @@ fn state(live: Live) -> &'static str {
 
 fn file_info(folder: &Folder, file: usize) -> FileInfo {
     let path = folder.index.path(file);
+    let live = folder.live(path);
     FileInfo {
         folder: folder.name.clone(),
         path: path.to_owned(),
         versions: folder.index.versions(file).len(),
         changed: folder.index.changed(file),
-        state: state(folder.live(path)),
+        state: state(live),
+        conflict_of: conflict_of(folder, file, live),
     }
+}
+
+/// The file that this one is a conflict copy of. Once a copy is deleted, it is not one
+/// of the versions of that file any more.
+fn conflict_of(folder: &Folder, file: usize, live: Live) -> Option<ConflictOf> {
+    let exists = matches!(live, Live::File { .. }) && folder.index.exists(file);
+    let copy = ConflictCopy::parse(folder.index.path(file)).filter(|_| exists)?;
+    Some(ConflictOf { path: copy.original, version: copy.id })
 }
 
 async fn directory(State(store): State<App>, Params(q): Params<DirectoryQuery>) -> ApiResult<Directory> {
@@ -527,6 +551,8 @@ struct Match {
     folder: String,
     path: String,
     state: &'static str,
+    /// Whether the file is a conflict copy, by its name.
+    conflict: bool,
     /// The newest version that matches.
     version: String,
     line: usize,
@@ -549,6 +575,7 @@ async fn matches(State(store): State<App>, Params(q): Params<MatchesQuery>) -> A
                 folder: folder.name.clone(),
                 path: path.to_owned(),
                 state: state(folder.live(path)),
+                conflict: ConflictCopy::parse(path).is_some(),
                 version: m.version.map_or_else(|| LIVE.to_owned(), Tag::id),
                 line: m.line,
                 text: m.text,
@@ -576,7 +603,7 @@ struct FileVersions {
     versions: Vec<VersionInfo>,
     /// The one with the latest content first.
     conflicts: Vec<ConflictInfo>,
-    /// Set if this file is a conflict copy itself.
+    /// Set if this file is a conflict copy itself, and still exists.
     conflict_of: Option<ConflictOf>,
 }
 
@@ -612,14 +639,14 @@ async fn versions(State(store): State<App>, Params(q): Params<VersionsQuery>) ->
     with_snapshot(store, move |snapshot| {
         let found = find_file(snapshot, &q.folder, &q.path)?;
         let folder = found.folder;
-        let live = folder.live(&found.path);
+        let live = current(folder, &found.path);
         let versions = found.versions();
         let copy = |(copy, _): &(usize, String)| {
             let path = folder.index.path(*copy);
             let Live::File { written, size } = folder.live(path) else { return None };
             let mut copy = ConflictCopy::parse(path)?;
             let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-            Some(ConflictInfo { winner: winner(&mut copy, &snapshot.devices), id: copy.id, name, written, size })
+            Some(ConflictInfo { winner: winner(&mut copy, &snapshot.devices.names), id: copy.id, name, written, size })
         };
         let mut conflicts: Vec<_> = found.copies.iter().filter_map(copy).collect();
         conflicts.sort_by_key(|c| Reverse(c.written));
@@ -634,7 +661,7 @@ async fn versions(State(store): State<App>, Params(q): Params<VersionsQuery>) ->
             },
             versions: versions.iter().rev().map(Into::into).collect(),
             conflicts,
-            conflict_of: ConflictCopy::parse(&found.path).map(|c| ConflictOf { path: c.original, version: c.id }),
+            conflict_of: found.file.and_then(|file| conflict_of(folder, file, live)),
         })
     })
     .await
@@ -645,6 +672,8 @@ fn open(found: &Found<'_>, id: &str) -> Result<(File, u64, String), ApiError> {
     const GONE: ApiError = ApiError::new(StatusCode::NOT_FOUND, "this version no longer exists");
     let (folder, path) = (found.folder, &*found.path);
     let (opened, name) = if id == LIVE {
+        // See `current`.
+        found.file.ok_or(GONE)?;
         (folder.open_live(path), path.to_owned())
     } else if let Some((copy, _)) = found.copies.iter().find(|(_, copy)| copy == id) {
         let path = folder.index.path(*copy);

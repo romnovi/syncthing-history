@@ -19,6 +19,7 @@
         path={f.path}
         {q}
         deleted={f.state === 'deleted'}
+        conflicts={f.conflict_of ? 1 : 0}
         detail={versionsOf(f)}
         title={fullTime(f.changed)}
       />

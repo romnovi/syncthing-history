@@ -114,7 +114,7 @@
           : ''}{deleted ? ', file deleted' : ''}
       </p>
       {#if history.data.state === 'unknown'}
-        <p class="hint">The synced folder cannot be read, so the current file is not shown.</p>
+        <p class="hint">The current file is not shown. Either the synced folder cannot be read, or Syncthing ignores this file.</p>
       {/if}
       {#if copies.length}
         <ul class="timeline copies" aria-label="Conflict copies">
@@ -137,7 +137,7 @@
         <p class="notice">This version no longer exists. Syncthing may have removed it.</p>
       {:else if selected}
         {#if conflict}
-          <section class="conflict" aria-label="About this conflict">
+          <section class="about-conflict" aria-label="About this conflict">
             <p>
               <strong>Two devices changed this file before they had synced.</strong>
               {deleted ? 'Only the conflict copy is left:' : 'Syncthing kept both changes, in two files:'}

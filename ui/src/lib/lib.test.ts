@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { getDownloadContentUrl, listVersions, startScan } from './client';
-import { byPeriod, bytes, count, day, mark, period, splitPath, winnerOf } from './format';
+import { byPeriod, bytes, count, day, groupCopies, mark, period, splitPath, winnerOf } from './format';
 import { formatRoute, parseRoute } from './route';
 
 test('bytes', () => {
@@ -65,6 +65,16 @@ test('mark', () => {
   expect(mark('a.b (c) [d] /e\\', '. (c) [ / \\')).toEqual(['a', '.', 'b ', '(c)', ' ', '[', 'd] ', '/', 'e', '\\', '']);
   expect(mark('nothing', 'x')).toEqual(['nothing']);
   expect(mark('no search', ' ')).toEqual(['no search']);
+});
+
+test('groupCopies', () => {
+  const file = (path: string, of?: string) => ({ path, conflict_of: of ? { path: of } : null });
+  const files = [file('a.md'), file('a.1.md', 'a.md'), file('a.2.md', 'a.md'), file('b.md'), file('gone.1.md', 'gone.md')];
+  expect(groupCopies(files)).toEqual([
+    { file: files[0], copies: 2 },
+    { file: files[3], copies: 0 },
+    { file: files[4], copies: 0 },
+  ]);
 });
 
 test('winnerOf', () => {

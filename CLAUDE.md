@@ -61,12 +61,13 @@ Data flow: `config` → `scan` (`discover` finds folders, `scan` reads each one)
   be Syncthing's. The tag says when a version was *replaced*; its mtime says when it was *written*. Trash can versioning
   has no tag, and only the time of replacement is known. The API's version ids are the tag, `trash` or `live`.
 - **Conflicts.** `conflicts.rs` recognises Syncthing's conflict copies by name. A copy is an ordinary file in the index,
-  and also a version of the file it is a copy of, with the id `conflict-…`. That file may not be in the index: if a
-  deletion won, only the copy is left. The name says little: its time is local to the device that made it, and its
-  device is the one whose change *won*.
+  and also a version of the file it is a copy of, with the id `conflict-…`. That file may not be in the index: either a
+  deletion won and only the copy is left, or Syncthing ignores the file, and then its content must not be served. The
+  name says little: its time is local to the device that made it, and its device is the one whose change *won*.
 - **Names of devices.** `syncthing.rs` asks Syncthing for them, with a plain HTTP request at the end of a scan that found
   conflicts. It is the only request the server ever sends, and it must stay a read: the API key allows everything.
-  The first scan publishes its snapshot before asking and waits for Syncthing, which often starts at the same time.
+  The snapshot is published before asking, and again if the names changed. The first scan waits for Syncthing, which
+  often starts at the same time.
 - **Live files.** The state of each file in an answer is checked on disk per request (`Folder::live`). Only the filter
   that leaves deleted files out of a directory uses what the scan saw. If the synced folder is not visible, the state is
   `Unknown`, never deleted.
