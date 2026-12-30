@@ -176,7 +176,7 @@ const garden = (inBloom) =>
     if (oval(120, 260, 260, 110) || oval(430, 270, 220, 100)) return 0x8cc474;
     return 0xbfe3f5;
   });
-history('Notes', 'Journal/2026/Garden.png', [[25 * DAY, garden(false)], [5 * DAY, garden(true)]]);
+history('Notes', 'Garden.png', [[25 * DAY, garden(false)], [1 * HOUR, garden(true)]]);
 
 // The rest is not in the demo, to keep it simple.
 if (option !== '--all') process.exit();

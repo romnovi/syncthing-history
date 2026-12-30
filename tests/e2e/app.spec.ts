@@ -585,7 +585,7 @@ test('versions can be downloaded', async ({ page }) => {
 });
 
 test('pictures are shown, one version at a time', async ({ page, isMobile }) => {
-  await open(page, 'Notes', 'Journal/2026/Garden.png');
+  await open(page, 'Notes', 'Garden.png');
   await expect(changes(page).getByRole('img', { name: 'Current file' })).toBeVisible();
   await expect(changes(page)).toContainText('480 × 300 pixels');
   await expect(changes(page).getByRole('combobox')).toHaveCount(0);
@@ -622,7 +622,7 @@ test('a picture is loaded again when it changes', { tag: '@server' }, async ({ p
   });
   const loaded: string[] = [];
   page.on('request', (request) => request.url().includes('version=live') && loaded.push(request.url()));
-  await open(page, 'Notes', 'Journal/2026/Garden.png');
+  await open(page, 'Notes', 'Garden.png');
   await expect(changes(page)).toContainText('480 × 300 pixels');
   expect(loaded).toHaveLength(1);
   written = 60;
