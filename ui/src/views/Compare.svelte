@@ -1,8 +1,8 @@
 <script lang="ts">
   import { compareVersions, type TextInfo } from '../lib/client';
   import { gaps, sideBySide, unified, type Cell } from '../lib/diff';
-  import { bytes, count } from '../lib/format';
-  import { layout, resource, setLayout } from '../lib/state.svelte';
+  import { bytes, count, mark, words } from '../lib/format';
+  import { layout, resource, route, setLayout } from '../lib/state.svelte';
 
   interface Props {
     folder: string;
@@ -22,6 +22,23 @@
   const text = $derived(data?.kind === 'text' ? data : null);
   const hidden = $derived(text ? gaps(text.hunks, text.lines) : []);
   const split = $derived(layout.split && !!a);
+
+  /** While searching inside files, the words are marked here too. */
+  const q = $derived(route.inside ? route.q : '');
+  let table = $state<HTMLElement>();
+  let scrolled = false;
+
+  // Shows the line that was found, but only once: a rescan must not move the page.
+  $effect(() => {
+    if (!table || !q || scrolled) return;
+    scrolled = true;
+    const all = words(q);
+    const row = [...table.querySelectorAll('tr')].find((tr) => {
+      const line = tr.textContent.toLowerCase();
+      return all.every((word) => line.includes(word));
+    });
+    if (row && row.getBoundingClientRect().bottom > innerHeight) row.scrollIntoView({ block: 'center' });
+  });
 
   const CLASSES = { ' ': '', '-': 'del', '+': 'add' };
   const cellClass = (cell: Cell | null) => (cell ? CLASSES[cell.op] : 'none');
@@ -43,8 +60,12 @@
   }
 </script>
 
+{#snippet found(text: string)}
+  {#each mark(text, q) as part, i (i)}{#if i % 2}<mark class="found">{part}</mark>{:else}{part}{/if}{/each}
+{/snippet}
+
 {#snippet content(parts: string[])}
-  {#each parts as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}
+  {#each parts as part, i (i)}{#if i % 2}<mark>{@render found(part)}</mark>{:else}{@render found(part)}{/if}{/each}
 {/snippet}
 
 {#snippet side(cell: Cell | null)}
@@ -99,9 +120,9 @@
   {:else if !text.hunks.length}
     <p class="notice">{a ? 'No lines changed.' : 'The file is empty.'}</p>
   {:else}
-    <table class={['diff', { split }]}>
+    <table class={['diff', { split }]} bind:this={table}>
       <colgroup>
-        <col class="num" />{#if split}<col /><col class="num" /><col />{:else}<col class="num" /><col class="sign" /><col />{/if}
+        <col class="num" />{#if split}<col /><col class="num" /><col />{:else if a}<col class="num" /><col class="sign" /><col />{:else}<col />{/if}
       </colgroup>
       <tbody>
         {#each text.hunks as hunk, i (i)}
@@ -113,9 +134,9 @@
           {:else}
             {#each unified(hunk) as line, row (row)}
               <tr class={{ del: line.op === '-', add: line.op === '+' }}>
-                <td class="num">{line.a ?? ''}</td>
+                {#if a}<td class="num">{line.a ?? ''}</td>{/if}
                 <td class="num">{line.b ?? ''}</td>
-                <td class="sign">{line.op === '-' ? '−' : line.op}</td>
+                {#if a}<td class="sign">{line.op === '-' ? '−' : line.op}</td>{/if}
                 <td class="code">{@render content(line.parts)}</td>
               </tr>
             {/each}

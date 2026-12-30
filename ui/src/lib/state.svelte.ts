@@ -26,12 +26,35 @@ export const status = $state({
   generation: 0,
 });
 
-/** How differences are laid out. Remembered in the browser. */
-export const layout = $state({ split: localStorage.getItem('layout') === 'split' });
+/** How the page is laid out. Remembered in the browser. */
+export const layout = $state({
+  /** Differences side by side. */
+  split: localStorage.getItem('layout') === 'split',
+  /** Width of the list in pixels; 0 lets the page decide. */
+  list: Number(localStorage.getItem('list-width')) || 0,
+});
 
 export function setLayout(split: boolean) {
   layout.split = split;
   localStorage.setItem('layout', split ? 'split' : 'unified');
+}
+
+export function setListWidth(pixels: number) {
+  layout.list = Math.max(0, Math.round(pixels));
+  localStorage.setItem('list-width', String(layout.list));
+}
+
+const THEMES = ['auto', 'light', 'dark'] as const;
+
+export const theme = $state({ name: THEMES.find((t) => t === localStorage.getItem('theme')) ?? 'auto' });
+
+// app.css does the rest.
+document.documentElement.dataset.theme = theme.name;
+
+export function nextTheme() {
+  theme.name = THEMES[(THEMES.indexOf(theme.name) + 1) % THEMES.length]!;
+  localStorage.setItem('theme', theme.name);
+  document.documentElement.dataset.theme = theme.name;
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;

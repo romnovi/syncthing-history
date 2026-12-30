@@ -11,7 +11,17 @@
   --danger-bg: light-dark(#fbeae8, #3a201e);
   --add: light-dark(#1f7a3a, #7fd495);
   --add-bg: light-dark(#e6f6ea, #16301f);
+  --found: light-dark(#ffe27a, #6e5800);
   font: 15px/1.45 system-ui, sans-serif;
+}
+
+/* Has to be here: the build replaces light-dark() for older browsers, and only sees this file. */
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 
 * {
@@ -87,10 +97,47 @@ button:disabled {
   max-width: 220px;
 }
 
-.top input {
+.search {
+  position: relative;
   flex: 1;
   min-width: 0;
   max-width: 420px;
+}
+
+.search input {
+  width: 100%;
+  padding-right: 34px;
+}
+
+/* Only some browsers have one; ours is the same in all of them. */
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.top .clear {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+.top .clear:hover {
+  color: var(--text);
+}
+
+.clear svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 
 .scanned {
@@ -98,6 +145,33 @@ button:disabled {
   color: var(--muted);
   font-size: 13px;
   white-space: nowrap;
+}
+
+.theme {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  margin-left: auto;
+  padding: 0;
+}
+
+.scanned + .theme {
+  margin-left: 0;
+}
+
+.theme svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.theme .solid {
+  fill: currentColor;
 }
 
 .problems {
@@ -111,7 +185,24 @@ button:disabled {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(280px, 1fr) minmax(0, 3fr);
+  grid-template-columns: var(--list-width, minmax(280px, 1fr)) 0 minmax(0, 3fr);
+}
+
+/* Lies over the edge between list and file, so it takes no space of its own. */
+.splitter {
+  z-index: 2;
+  width: 8px;
+  margin-left: -2px;
+  border-left: 3px solid transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.splitter:hover,
+.splitter:active,
+.splitter:focus-visible {
+  border-color: var(--accent);
+  outline: none;
 }
 
 .list {
@@ -121,6 +212,7 @@ button:disabled {
 }
 
 main {
+  container-type: inline-size;
   overflow-y: auto;
   padding: 20px 24px;
 }
@@ -131,6 +223,7 @@ main {
   z-index: 1;
   display: flex;
   gap: 4px;
+  height: 42px;
   padding: 0 12px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
@@ -164,14 +257,59 @@ h1 {
 
 h2 {
   margin: 0;
-  padding: 14px 16px 4px;
-  color: var(--muted);
-  font-size: 13px;
+  font-size: inherit;
   font-weight: 600;
 }
 
 h2::first-letter {
   text-transform: uppercase;
+}
+
+details {
+  border-bottom: 1px solid var(--line);
+  scroll-margin-top: 42px;
+}
+
+/* Stays below the tabs, so that a long group can be closed from anywhere. */
+summary {
+  position: sticky;
+  top: 42px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+summary:hover {
+  background: light-dark(#ebedef, #25292e);
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+/* An arrow to the right, or down when open. */
+summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin: 0 2px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  rotate: -45deg;
+}
+
+[open] > summary::before {
+  rotate: 45deg;
+}
+
+summary span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 
 .row {
@@ -236,6 +374,53 @@ h2::first-letter {
   font-size: 12px;
 }
 
+.badge.old {
+  background: var(--line);
+  color: var(--text);
+}
+
+/* Two lines, so that the marked word is not cut off next to a label. */
+.row .excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+
+.inside {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.inside input {
+  height: auto;
+  margin: 0;
+}
+
+/* Stays in view at the bottom of the list, however long that is. */
+.progress {
+  position: sticky;
+  bottom: 0;
+  margin: 0;
+  padding: 10px 16px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-bottom: 6px;
+  accent-color: var(--accent);
+}
+
 .badge.added {
   background: var(--add-bg);
   color: var(--add);
@@ -265,11 +450,6 @@ h2::first-letter {
 main .notice {
   padding: 16px 0;
   max-width: 60ch;
-}
-
-.more {
-  display: block;
-  margin: 12px 16px 20px;
 }
 
 .back {
@@ -509,6 +689,14 @@ main > header {
   background: light-dark(#a9dfb5, #23633a);
 }
 
+/* Words that were searched for. */
+.row mark,
+.diff mark.found {
+  border-radius: 2px;
+  background: var(--found);
+  color: inherit;
+}
+
 .gap td {
   padding: 0;
   background: var(--panel);
@@ -536,7 +724,8 @@ main > header {
   color: var(--accent);
 }
 
-@media (max-width: 1100px) {
+/* Depends on the space next to the list, whose width can be changed. */
+@container (max-width: 776px) {
   .history {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -547,10 +736,16 @@ main > header {
     flex-wrap: wrap;
   }
 
-  .top input {
+  /* The second row: the search and the theme. */
+  .top .search {
     order: 1;
-    flex-basis: 100%;
+    flex-basis: calc(100% - 44px);
     max-width: none;
+  }
+
+  .top .theme {
+    order: 2;
+    margin-left: 0;
   }
 
   .scanned {
@@ -575,6 +770,7 @@ main > header {
   }
 
   main,
+  .splitter,
   .reading .list {
     display: none;
   }

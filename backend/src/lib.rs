@@ -1,8 +1,10 @@
 pub mod assets;
 pub mod config;
+pub mod content;
 pub mod diff;
 pub mod files;
 pub mod http;
+pub mod ignore;
 pub mod index;
 pub mod query;
 pub mod scan;

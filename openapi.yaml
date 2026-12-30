@@ -55,11 +55,7 @@ paths:
         - name: limit
           in: query
           description: Values outside the range are moved into it.
-          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
-        - name: deleted
-          in: query
-          description: Only files that no longer exist.
-          schema: { type: boolean, default: false }
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 50 }
       responses:
         '200':
           description: OK
@@ -104,6 +100,36 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SearchResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /search/text:
+    get:
+      operationId: searchText
+      summary: Files that have, or once had, a line that contains all words
+      description: |
+        Searches the current file and all its versions, newest first, and
+        returns the first match of each file. Leaves out what is not text or
+        larger than `MAX_DIFF_BYTES`.
+
+        It reads all of them, so it answers in short portions. Repeat it with
+        `after` until `next` is null.
+      parameters:
+        - $ref: '#/components/parameters/FolderFilter'
+        - name: q
+          in: query
+          description: Upper and lower case are the same.
+          schema: { type: string, default: '' }
+        - name: after
+          in: query
+          description: The `next` value of the previous portion. Empty or missing for the first one.
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TextSearchResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -293,9 +319,7 @@ components:
           items: { $ref: '#/components/schemas/RecentItem' }
         next:
           type: [string, 'null']
-          description: |
-            Pass it as `before` to get the next page. A page can be short, or
-            even empty, and still have a next one.
+          description: Pass it as `before` to get the next page, which can be empty. Null at the end.
 
     RecentItem:
       type: object
@@ -356,6 +380,32 @@ components:
           type: array
           items: { $ref: '#/components/schemas/FileInfo' }
         truncated: { type: boolean, description: True if there are more matches. }
+
+    TextSearchResult:
+      type: object
+      required: [files, searched, total, next]
+      properties:
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/TextMatch' }
+        searched: { type: integer, description: 'Number of files done, including earlier portions.' }
+        total: { type: integer, description: Number of files to search. }
+        next:
+          type: [string, 'null']
+          description: Pass it as `after` to continue. Null at the end.
+
+    TextMatch:
+      type: object
+      required: [folder, path, state, id, line, text]
+      properties:
+        folder: { type: string }
+        path: { type: string }
+        state: { $ref: '#/components/schemas/FileState' }
+        id:
+          description: The newest version that matches.
+          $ref: '#/components/schemas/VersionId'
+        line: { type: integer, description: 'Number of the first line that matches, counted from 1.' }
+        text: { type: string, description: That line. A long one is cut around the match. }
 
     History:
       type: object

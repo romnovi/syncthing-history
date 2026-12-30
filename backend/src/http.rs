@@ -1,12 +1,12 @@
 //! The HTTP API, described in openapi.yaml. Everything is read-only.
 
 use crate::{
-    assets, diff,
+    assets, content, diff,
     index::{UNKNOWN, Version},
     query::{self, Change, Cursor},
     store::{Folder, Live, Snapshot, Store},
     text::{self, TextInfo},
-    versions::tagged_paths,
+    versions::{Tag, tagged_paths},
 };
 use axum::{
     Json, Router,
@@ -29,9 +29,7 @@ use std::{
 use tokio_util::io::ReaderStream;
 
 const PAGE: usize = 50;
-const MAX_PAGE: usize = 200;
-/// How many files one "deleted" request may check on disk.
-const MAX_CHECKS: usize = 1000;
+const MAX_PAGE: usize = 1000;
 const MAX_DIR_FILES: usize = 1000;
 const MAX_RESULTS: usize = 100;
 /// Version id of the current file.
@@ -46,6 +44,7 @@ pub fn router(store: App) -> Router {
         .route("/recent", get(recent))
         .route("/tree", get(tree))
         .route("/search", get(search))
+        .route("/search/text", get(search_text))
         .route("/history", get(history))
         .route("/diff", get(compare))
         .route("/raw", get(raw))
@@ -240,15 +239,12 @@ struct RecentQuery {
     folder: Option<String>,
     before: Option<String>,
     limit: Option<usize>,
-    #[serde(default)]
-    deleted: bool,
 }
 
 #[derive(Serialize)]
 struct Recent {
     items: Vec<RecentItem>,
-    /// Pass as `before` to get the next page. A page can be short, or even
-    /// empty, and still have a next one.
+    /// Pass as `before` to get the next page, which can be empty.
     next: Option<String>,
 }
 
@@ -272,20 +268,11 @@ async fn recent(State(store): State<App>, Params(q): Params<RecentQuery>) -> Api
     let limit = q.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
     with_snapshot(store, move |snapshot| {
         let folder = folder_filter(snapshot, q.folder.as_deref())?;
-        let batch = if q.deleted { MAX_CHECKS } else { limit };
-        let events = query::events(snapshot, folder, q.deleted, cursor, batch);
+        let events = query::events(snapshot, folder, cursor, limit);
         let mut items = Vec::new();
-        let mut checked = 0;
         for event in &events {
-            if items.len() == limit {
-                break;
-            }
-            checked += 1;
             let folder = &snapshot.folders[event.folder];
             let change = query::change(folder, event);
-            if q.deleted && change != Change::Deleted {
-                continue;
-            }
             let versions = folder.index.versions(event.file);
             let next = match event.version.and_then(|v| versions.get(v + 1)) {
                 Some(version) => Some(version.tag.id()),
@@ -305,8 +292,7 @@ async fn recent(State(store): State<App>, Params(q): Params<RecentQuery>) -> Api
                 next,
             });
         }
-        let at_end = checked == events.len() && events.len() < batch;
-        let next = if at_end { None } else { Cursor::after(cursor, &events[..checked]) };
+        let next = if events.len() < limit { None } else { Cursor::after(cursor, &events) };
         Ok(Recent { items, next: next.map(|c| c.to_string()) })
     })
     .await
@@ -399,6 +385,68 @@ async fn search(State(store): State<App>, Params(q): Params<SearchQuery>) -> Api
         let (hits, truncated) = query::search(snapshot, folder, &q.q, MAX_RESULTS);
         let files = hits.iter().map(|(folder, file)| file_info(&snapshot.folders[*folder], *file)).collect();
         Ok(SearchResult { files, truncated })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct TextSearchQuery {
+    #[serde(default)]
+    q: String,
+    folder: Option<String>,
+    after: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TextSearchResult {
+    files: Vec<TextMatch>,
+    searched: usize,
+    total: usize,
+    /// Pass as `after` to continue.
+    next: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TextMatch {
+    folder: String,
+    path: String,
+    state: &'static str,
+    /// The newest version that matches.
+    id: String,
+    line: usize,
+    text: String,
+}
+
+async fn search_text(State(store): State<App>, Params(q): Params<TextSearchQuery>) -> ApiResult<TextSearchResult> {
+    let after = match q.after.as_deref().filter(|a| !a.is_empty()) {
+        Some(text) => Some(text.parse().map_err(|()| ApiError::new(StatusCode::BAD_REQUEST, "bad position"))?),
+        None => None,
+    };
+    let limit = store.config.max_diff_bytes;
+    let permit = store.diffs.clone().acquire_owned().await;
+    with_snapshot(store, move |snapshot| {
+        // Held until the work is done, even if the browser stops waiting.
+        let _permit = permit;
+        let folder = folder_filter(snapshot, q.folder.as_deref())?;
+        let portion = content::search(snapshot, folder, &q.q, after.as_ref(), limit);
+        let info = |m: content::Match| {
+            let folder = &snapshot.folders[m.folder];
+            let path = folder.index.path(m.file);
+            TextMatch {
+                folder: folder.name.clone(),
+                path: path.to_owned(),
+                state: state(folder.live(path)),
+                id: m.version.map_or_else(|| LIVE.to_owned(), Tag::id),
+                line: m.line,
+                text: m.text,
+            }
+        };
+        Ok(TextSearchResult {
+            files: portion.matches.into_iter().map(info).collect(),
+            searched: portion.searched,
+            total: portion.total,
+            next: portion.next.map(|p| p.to_string()),
+        })
     })
     .await
 }

@@ -3,4 +3,5 @@ node_modules/
 dist/
 test-results/
 /sample/
+/syncthing/
 .DS_Store

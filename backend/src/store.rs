@@ -81,7 +81,7 @@ impl Folder {
 
 pub struct Store {
     pub config: Config,
-    /// Limits how many diffs are computed, and held in memory, at once.
+    /// Limits how many diffs are computed, or files searched, and held in memory at once.
     pub diffs: Arc<Semaphore>,
     state: Mutex<State>,
 }

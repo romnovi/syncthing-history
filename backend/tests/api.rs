@@ -191,8 +191,6 @@ async fn recent_tells_changes_from_deletions() {
     let app = f.app(&[]);
     let body = ok(&app, "/api/recent").await;
     assert_eq!(column(&body["items"], "change"), ["changed", "deleted", "changed"]);
-    let body = ok(&app, "/api/recent?deleted=true&folder=n").await;
-    assert_eq!(column(&body["items"], "path"), ["gone.md"]);
     assert_eq!(body["next"], Value::Null);
 }
 
@@ -224,7 +222,6 @@ async fn files_without_versions_are_added() {
         &json!({"folder": "n", "path": "dir/new.md", "change": "added", "time": created, "id": null, "next": "live"})
     );
     assert_eq!(recent["items"].as_array().unwrap().len(), 3);
-    assert_eq!(column(&ok(&app, "/api/recent?deleted=true").await["items"], "path"), ["dir/gone.md"]);
 
     let tree = ok(&app, "/api/tree?folder=n").await;
     assert_eq!(tree["dirs"], json!([{"name": "dir", "files": 2}]));
@@ -242,6 +239,44 @@ async fn files_without_versions_are_added() {
 }
 
 #[tokio::test]
+async fn leaves_out_what_syncthing_ignores() {
+    let f = Fixture::new();
+    f.file("n/.stignore", "// comment\n\n#include shared/patterns.txt\n!/logs/keep.log\n/logs\n", 1)
+        .file("n/shared/patterns.txt", "#escape=|\n.obsidian\n(?d)*.|[x|]\n#include patterns.txt\n", 1)
+        .file("n/a.md", "secret", 1)
+        .file("n/b.[x]", "secret", 1)
+        .file("n/.obsidian/app.json", "secret", 1)
+        .file("n/logs/keep.log", "", 1)
+        .file("n/logs/old.log", "", 1)
+        .file("n/.stversions/a~20240101-120000.md", "", 1)
+        .file("n/.stversions/b~20240101-120000.[x]", "", 1)
+        .file("n/.stversions/.obsidian/app~20240101-120000.json", "", 1)
+        .file("n/.stversions/logs/older~20240101-120000.log", "", 1);
+    let app = f.app(&[]);
+    assert_eq!(ok(&app, "/api/folders").await["problems"], json!([]));
+    let recent = ok(&app, "/api/recent").await;
+    let mut paths = column(&recent["items"], "path");
+    paths.sort_by_key(|path| path.as_str());
+    assert_eq!(paths, ["a.md", "logs/keep.log", "shared/patterns.txt"]);
+    assert_eq!(column(&ok(&app, "/api/search/text?q=secret").await["files"], "path"), ["a.md"]);
+    for v in ["live", "20240101-120000"] {
+        let uri = format!("/api/raw?folder=n&path=.obsidian/app.json&v={v}");
+        assert_eq!(get(&app, &uri).await.0, StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn reports_ignore_patterns_that_cannot_be_used() {
+    for (patterns, problem) in [("a\n[b", "line 2 is not valid"), ("a\n#include b", "/b: No such file")] {
+        let f = Fixture::new();
+        f.file("n/.stignore", patterns, 1).file("n/a", "", 1).file("n/.stversions/a~20240101-120000", "", 1);
+        let folder = &ok(&f.app(&[]), "/api/folders").await["folders"][0];
+        assert!(folder["error"].as_str().unwrap().contains(problem), "{folder}");
+        assert_eq!(folder["files"], 1);
+    }
+}
+
+#[tokio::test]
 async fn versions_kept_inside_the_folder_are_not_listed_as_files() {
     let f = Fixture::new();
     f.file("n/a.md", "x", 1).file("n/old/a~20260101-000000.md", "x", 1);
@@ -256,7 +291,6 @@ async fn unmounted_live_folder_is_not_reported_as_deleted() {
     f.file("versions/a~20260101-000000.md", "x", 1);
     let app = f.app(&[("SCAN_DIRS", "N=$DIR/not-mounted|$DIR/versions")]);
     assert_eq!(ok(&app, "/api/recent").await["items"][0]["change"], "unknown");
-    assert_eq!(ok(&app, "/api/recent?deleted=true").await["items"], json!([]));
 }
 
 #[tokio::test]
@@ -294,6 +328,73 @@ async fn search_ignores_case_and_prefers_file_names() {
     assert_eq!(find(word).await, ["z/CRÈME 2026.md", "Crème/budget.md"]);
     assert_eq!(find(&format!("{word}%20BUDGET")).await, ["Crème/budget.md"]);
     assert_eq!(find("%20").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn searches_inside_text_files() {
+    let f = Fixture::new();
+    f.file("a/notes.md", "one\nOat Milk\n", 3)
+        .file("a/.stversions/notes~20260101-000002.md", "milk\nand eggs", 1)
+        .file("a/.stversions/notes~20260101-000001.md", "eggs", 1)
+        .file("a/.stversions/notes~20260101-000000.md", b"\0eggs and bacon", 1)
+        .file("a/utf16.txt", b"\xFF\xFEm\0i\0l\0k\0", 1)
+        .file("a/image.png", b"\x89PNG\0milk", 1)
+        .file("a/large.txt", format!("milk{}", " ".repeat(100)), 1)
+        .file("b/.stversions/gone~20260101-000001.md", "no\nno\nmilk", 1)
+        .file("b/.stversions/gone~20260101-000000.md", "milk", 1)
+        .file("b/milk.md", "only in the name", 1);
+    let app = f.app(&[("MAX_DIFF_BYTES", "100")]);
+    let body = ok(&app, "/api/search/text?q=MILK").await;
+    assert_eq!(
+        body["files"],
+        json!([
+            {"folder": "a", "path": "notes.md", "state": "live", "id": "live", "line": 2, "text": "Oat Milk"},
+            {"folder": "a", "path": "utf16.txt", "state": "live", "id": "live", "line": 1, "text": "milk"},
+            {"folder": "b", "path": "gone.md", "state": "deleted", "id": "20260101-000001", "line": 3, "text": "milk"},
+        ])
+    );
+    assert_eq!((&body["searched"], &body["total"], &body["next"]), (&json!(6), &json!(6), &Value::Null));
+
+    // What was removed since is found in the newest version that still had it.
+    let body = ok(&app, "/api/search/text?q=eggs").await;
+    assert_eq!(
+        body["files"],
+        json!([{"folder": "a", "path": "notes.md", "state": "live", "id": "20260101-000002", "line": 2, "text": "and eggs"}])
+    );
+    assert_eq!(ok(&app, "/api/search/text?q=bacon").await["files"], json!([]), "not a text");
+
+    // Continues after a file, also if that file is gone.
+    for after in ["0:notes.md", "0:notes.mdx"] {
+        let body = ok(&app, &format!("/api/search/text?q=milk&after={after}")).await;
+        assert_eq!(column(&body["files"], "path"), ["utf16.txt", "gone.md"], "{after}");
+        assert_eq!((&body["searched"], &body["total"]), (&json!(6), &json!(6)), "{after}");
+    }
+    let body = ok(&app, "/api/search/text?q=milk&folder=b").await;
+    assert_eq!((column(&body["files"], "path"), &body["total"]), (vec![&json!("gone.md")], &json!(2)));
+    assert_eq!(ok(&app, "/api/search/text?q=%20").await["total"], 0);
+    assert_eq!(get(&app, "/api/search/text?q=x&after=junk").await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn text_search_continues_where_a_portion_ended() {
+    let f = Fixture::new();
+    for i in 0..130 {
+        f.file(&format!("{}/{i:03}.md", if i < 70 { "a" } else { "b" }), "x", 1);
+    }
+    f.file("a/.stfolder/marker", "", 1).file("b/.stfolder/marker", "", 1);
+    let app = f.app(&[]);
+    let (mut paths, mut after) = (Vec::new(), String::new());
+    loop {
+        let body = ok(&app, &format!("/api/search/text?q=x&after={after}")).await;
+        paths.extend(column(&body["files"], "path").iter().map(|p| p.as_str().unwrap().to_owned()));
+        assert_eq!((&body["searched"], &body["total"]), (&json!(paths.len()), &json!(130)));
+        match body["next"].as_str() {
+            Some(next) => after = next.to_owned(),
+            None => break,
+        }
+    }
+    assert!(!after.is_empty(), "it took more than one portion");
+    assert_eq!(paths, (0..130).map(|i| format!("{i:03}.md")).collect::<Vec<_>>());
 }
 
 #[tokio::test]

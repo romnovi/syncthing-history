@@ -1,17 +1,20 @@
 <script lang="ts">
   import { count, day, time } from './lib/format';
   import type { Tab } from './lib/route';
-  import { checkStatus, href, replaceRoute, rescan, route, status } from './lib/state.svelte';
+  import { checkStatus, href, layout, replaceRoute, rescan, route, status } from './lib/state.svelte';
   import Files from './views/Files.svelte';
   import History from './views/History.svelte';
   import Recent from './views/Recent.svelte';
   import Search from './views/Search.svelte';
+  import Splitter from './views/Splitter.svelte';
+  import ThemeButton from './views/ThemeButton.svelte';
 
   const TABS: [Tab, string][] = [
-    ['recent', 'Recent'],
     ['files', 'Files'],
-    ['deleted', 'Deleted'],
+    ['history', 'History'],
   ];
+
+  let listWidth = $state(0);
 
   const folders = $derived(status.info?.folders ?? []);
   const problems = $derived([
@@ -41,6 +44,13 @@
     }, 150);
   }
 
+  let searchBox: HTMLInputElement;
+  function clearSearch() {
+    clearTimeout(typing);
+    replaceRoute({ q: '', inside: '' });
+    searchBox.focus();
+  }
+
   void checkStatus();
 </script>
 
@@ -50,7 +60,7 @@
 
 <div class={['app', { reading: route.path }]}>
   <div class="top">
-    <a class="brand" href="#tab=recent">Syncthing history</a>
+    <a class="brand" href="#tab=files">Syncthing history</a>
     {#if folders.length > 1}
       <select
         aria-label="Folder"
@@ -61,11 +71,26 @@
         {#each folders as f (f.name)}<option value={f.name}>{f.name}</option>{/each}
       </select>
     {/if}
-    <input type="search" placeholder="Search file names" aria-label="Search file names" value={route.q} oninput={search} />
+    <div class="search">
+      <input
+        type="search"
+        placeholder="Search files"
+        aria-label="Search files"
+        value={route.q}
+        oninput={search}
+        bind:this={searchBox}
+      />
+      {#if route.q}
+        <button class="clear" onclick={clearSearch} aria-label="Clear search" title="Clear search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17" /></svg>
+        </button>
+      {/if}
+    </div>
     <button onclick={rescan} disabled={status.info?.scanning}>{status.info?.scanning ? 'Scanning…' : 'Rescan'}</button>
     {#if status.info?.scanned}
       <span class="scanned">Scanned {day(status.info.scanned)} at {time(status.info.scanned)}</span>
     {/if}
+    <ThemeButton />
   </div>
 
   {#if problems.length}
@@ -74,8 +99,9 @@
     </ul>
   {/if}
 
-  <div class="panes">
-    <section class="list" aria-label="Files">
+  <!-- Limited here and not when it is set, so that it also suits a window that gets smaller. -->
+  <div class="panes" style:--list-width={layout.list ? `clamp(200px, ${layout.list}px, 70vw)` : null}>
+    <section class="list" aria-label="Files" bind:offsetWidth={listWidth}>
       {#if route.q.trim()}
         <Search q={route.q.trim()} scope={route.scope} />
       {:else}
@@ -87,12 +113,14 @@
         {#if route.tab === 'files'}
           <Files scope={route.scope} dir={route.dir} />
         {:else}
-          {#key `${route.tab}\n${route.scope}`}
-            <Recent scope={route.scope} deleted={route.tab === 'deleted'} />
+          {#key route.scope}
+            <Recent scope={route.scope} />
           {/key}
         {/if}
       {/if}
     </section>
+
+    <Splitter width={listWidth} />
 
     <main>
       {#if route.path}

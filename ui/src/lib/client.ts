@@ -93,8 +93,7 @@ export interface RecentItem {
 export interface Recent {
   items: RecentItem[];
   /**
-     * Pass it as `before` to get the next page. A page can be short, or
-     * even empty, and still have a next one.
+     * Pass it as `before` to get the next page, which can be empty. Null at the end.
      * @nullable
      */
   next: string | null;
@@ -127,6 +126,31 @@ export interface SearchResult {
   files: FileInfo[];
   /** True if there are more matches. */
   truncated: boolean;
+}
+
+export interface TextMatch {
+  folder: string;
+  path: string;
+  state: FileState;
+  /** The newest version that matches. */
+  id: VersionId;
+  /** Number of the first line that matches, counted from 1. */
+  line: number;
+  /** That line. A long one is cut around the match. */
+  text: string;
+}
+
+export interface TextSearchResult {
+  files: TextMatch[];
+  /** Number of files done, including earlier portions. */
+  searched: number;
+  /** Number of files to search. */
+  total: number;
+  /**
+     * Pass it as `after` to continue. Null at the end.
+     * @nullable
+     */
+  next: string | null;
 }
 
 export interface LiveInfo {
@@ -266,11 +290,9 @@ export type GetRecentParams = {
   /**
    * Values outside the range are moved into it.
    * @minimum 1
-   * @maximum 200
+   * @maximum 1000
    */
   limit?: number;
-  /** Only files that no longer exist. */
-  deleted?: boolean;
 };
 
 export type GetTreeParams = {
@@ -285,6 +307,15 @@ export type SearchFilesParams = {
   folder?: FolderFilterParameter;
   /** Upper and lower case are the same. */
   q?: string;
+};
+
+export type SearchTextParams = {
+  /** Name of a folder. Empty or missing includes all folders. */
+  folder?: FolderFilterParameter;
+  /** Upper and lower case are the same. */
+  q?: string;
+  /** The `next` value of the previous portion. Empty or missing for the first one. */
+  after?: string;
 };
 
 export type GetHistoryParams = {
@@ -446,6 +477,43 @@ export const getSearchFilesUrl = (params?: SearchFilesParams,) => {
 export const searchFiles = async (params?: SearchFilesParams, options?: Parameters<typeof request>[1]): Promise<SearchResult> => {
 
   return request<SearchResult>(getSearchFilesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getSearchTextUrl = (params?: SearchTextParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `api/search/text?${stringifiedParams}` : `api/search/text`
+}
+
+/**
+ * Searches the current file and all its versions, newest first, and
+ * returns the first match of each file. Leaves out what is not text or
+ * larger than `MAX_DIFF_BYTES`.
+ *
+ * It reads all of them, so it answers in short portions. Repeat it with
+ * `after` until `next` is null.
+ * @summary Files that have, or once had, a line that contains all words
+ */
+export const searchText = async (params?: SearchTextParams, options?: Parameters<typeof request>[1]): Promise<TextSearchResult> => {
+
+  return request<TextSearchResult>(getSearchTextUrl(params),
   {
     ...options,
     method: 'GET'

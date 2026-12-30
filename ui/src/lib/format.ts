@@ -38,20 +38,49 @@ export function versionsOf(file: { versions: number; changed: number }): string 
   return file.versions ? `${count(file.versions, 'version')}, ${day(file.changed)}` : `added ${day(file.changed)}`;
 }
 
+/** The words of a search, in lower case. */
+export const words = (q: string) => q.toLowerCase().split(/\s+/).filter(Boolean);
+
+/** Splits a text so that every second part is a word that was searched for. */
+export function mark(text: string, q: string): string[] {
+  const escaped = words(q).map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
+  if (!escaped.length) return [text];
+  return text.split(new RegExp(`(${escaped.join('|')})`, 'iu'));
+}
+
 /** Splits a path into its directory (with trailing slash) and file name. */
 export function splitPath(path: string): [dir: string, name: string] {
   const slash = path.lastIndexOf('/') + 1;
   return [path.slice(0, slash), path.slice(slash)];
 }
 
-/** Groups consecutive items that fall on the same day. */
-export function byDay<T>(items: T[], unix: (item: T) => number): { day: string; items: T[] }[] {
-  const groups: { day: string; items: T[] }[] = [];
+const month = new Intl.DateTimeFormat('en-GB', { month: 'long' });
+const monthAndYear = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' });
+
+/** The span of time something belongs to. The longer ago, the longer the span. */
+export function period(unix: number, now = Date.now()): string {
+  const date = new Date(unix * 1000);
+  const today = new Date(now);
+  /** Midnight, some days before or after today. */
+  const midnight = (days: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
+  const monday = -((today.getDay() + 6) % 7);
+  if (date >= midnight(1)) return 'in the future';
+  if (date >= midnight(0)) return 'today';
+  if (date >= midnight(-1)) return 'yesterday';
+  if (date >= midnight(monday)) return 'this week';
+  if (date >= midnight(monday - 7)) return 'last week';
+  if (date.getFullYear() !== today.getFullYear()) return monthAndYear.format(date);
+  return date.getMonth() === today.getMonth() ? 'this month' : month.format(date);
+}
+
+/** Groups items by period. They must be sorted by time. */
+export function byPeriod<T>(items: T[], unix: (item: T) => number, now = Date.now()): { period: string; items: T[] }[] {
+  const groups: { period: string; items: T[] }[] = [];
   for (const item of items) {
-    const label = day(unix(item));
+    const label = period(unix(item), now);
     const last = groups.at(-1);
-    if (last?.day === label) last.items.push(item);
-    else groups.push({ day: label, items: [item] });
+    if (last?.period === label) last.items.push(item);
+    else groups.push({ period: label, items: [item] });
   }
   return groups;
 }

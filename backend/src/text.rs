@@ -16,13 +16,18 @@ pub struct TextInfo {
     pub final_newline: bool,
 }
 
+/// Whether the start of a file is enough to tell that it is not text.
+pub fn is_binary(start: &[u8]) -> bool {
+    start.contains(&0) && !matches!(start, [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..])
+}
+
 /// Returns `None` for binary content.
 pub fn decode(bytes: Vec<u8>) -> Option<Text> {
     let (content, encoding) = match bytes.as_slice() {
         [0xEF, 0xBB, 0xBF, rest @ ..] => (String::from_utf8(rest.to_vec()).ok()?, "UTF-8 with BOM"),
         [0xFF, 0xFE, rest @ ..] => (utf16(rest, u16::from_le_bytes)?, "UTF-16 LE"),
         [0xFE, 0xFF, rest @ ..] => (utf16(rest, u16::from_be_bytes)?, "UTF-16 BE"),
-        _ if bytes.contains(&0) => return None,
+        start if is_binary(start) => return None,
         _ => match String::from_utf8(bytes) {
             Ok(content) => (content, "UTF-8"),
             Err(error) => {

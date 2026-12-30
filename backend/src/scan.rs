@@ -3,6 +3,7 @@
 use crate::{
     config::ScanEntry,
     files,
+    ignore::Ignore,
     index::{Index, UNKNOWN, Version},
     versions::{Tag, untag},
 };
@@ -134,12 +135,16 @@ pub struct ScanResult {
     pub index: Index,
     /// Entries left out: unreadable, or with a name that is not valid UTF-8.
     pub skipped: usize,
-    /// Set when the folder or its version directory could not be read.
+    /// Set when the folder, its version directory or its ignore patterns could not be read.
     pub error: Option<String>,
 }
 
 pub fn scan(paths: &FolderPaths, tz: &TimeZone) -> ScanResult {
-    let mut scanner = Scanner { paths, tz, index: Index::default(), skipped: 0 };
+    let (ignore, problem) = match Ignore::load(&paths.live) {
+        Ok(ignore) => (ignore, None),
+        Err(e) => (Ignore::default(), Some(format!("Ignored files are listed too, because of a problem in {e}"))),
+    };
+    let mut scanner = Scanner { paths, tz, ignore, index: Index::default(), skipped: 0 };
     let mut items = Vec::new();
     let mut error = None;
     for tree in [Tree::Versions, Tree::Live] {
@@ -153,7 +158,7 @@ pub fn scan(paths: &FolderPaths, tz: &TimeZone) -> ScanResult {
         }
     }
     scanner.add(items, "");
-    ScanResult { index: scanner.index.finish(), skipped: scanner.skipped, error }
+    ScanResult { index: scanner.index.finish(), skipped: scanner.skipped, error: error.or(problem) }
 }
 
 fn describe(error: &io::Error) -> String {
@@ -176,6 +181,7 @@ enum Tree {
 struct Scanner<'a> {
     paths: &'a FolderPaths,
     tz: &'a TimeZone,
+    ignore: Ignore,
     index: Index,
     skipped: usize,
 }
@@ -204,6 +210,8 @@ impl Scanner<'_> {
     fn read_dir(&mut self, tree: Tree, dir: &str, items: &mut Vec<(String, Item)>) -> io::Result<()> {
         for entry in fs::read_dir(self.root(tree).join(dir))? {
             match entry.map_or(Entry::Unreadable, |e| self.read(tree, &e)) {
+                // Versions too: they are from before the file was ignored.
+                Entry::Item(name, _) if self.ignore.leaves_out(&format!("{dir}{name}")) => {}
                 Entry::Item(name, item) => items.push((name, item)),
                 Entry::Ignored => {}
                 Entry::Unreadable => self.skipped += 1,
@@ -276,6 +284,7 @@ impl Scanner<'_> {
 
 /// Syncthing's own files, and downloads that are not complete yet.
 fn is_internal(name: &str) -> bool {
-    let temporary = |n: &str| n.starts_with(".syncthing.") || n.starts_with("~syncthing~");
-    matches!(name, VERSIONS_DIR | MARKER | ".stignore") || name.strip_suffix(".tmp").is_some_and(temporary)
+    matches!(name, VERSIONS_DIR | MARKER | ".stignore")
+        || name.starts_with(".syncthing.")
+        || name.starts_with("~syncthing~")
 }

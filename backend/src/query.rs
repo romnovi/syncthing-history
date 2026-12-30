@@ -52,14 +52,7 @@ impl FromStr for Cursor {
 }
 
 /// The next `count` events, newest first. Keeps only that many in memory.
-/// `deletions_only` leaves out events that cannot be a deletion.
-pub fn events(
-    snapshot: &Snapshot,
-    folder: Option<usize>,
-    deletions_only: bool,
-    cursor: Option<Cursor>,
-    count: usize,
-) -> Vec<Event> {
+pub fn events(snapshot: &Snapshot, folder: Option<usize>, cursor: Option<Cursor>, count: usize) -> Vec<Event> {
     let seen = cursor.map_or(0, |c| c.seen);
     let keep = count.saturating_add(seen);
     let mut heap = BinaryHeap::new();
@@ -80,11 +73,10 @@ pub fn events(
         }
         for file in 0..data.index.file_count() {
             let versions = data.index.versions(file);
-            if versions.is_empty() && !deletions_only {
+            if versions.is_empty() {
                 offer(Event { time: Reverse(data.index.changed(file)), folder: f, file, version: None });
             }
-            let first = if deletions_only { versions.len().saturating_sub(1) } else { 0 };
-            for (version, v) in versions.iter().enumerate().skip(first) {
+            for (version, v) in versions.iter().enumerate() {
                 offer(Event { time: Reverse(v.replaced), folder: f, file, version: Some(version) });
             }
         }
@@ -117,10 +109,15 @@ pub fn change(folder: &Folder, event: &Event) -> Change {
     }
 }
 
+/// The words of a search, in lower case.
+pub fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_lowercase).collect()
+}
+
 /// Files whose path contains every word, ignoring case. Matches in the file
 /// name come before matches in the directory part.
 pub fn search(snapshot: &Snapshot, folder: Option<usize>, text: &str, limit: usize) -> (Vec<(usize, usize)>, bool) {
-    let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+    let words = words(text);
     let (mut in_name, mut in_path) = (Vec::new(), Vec::new());
     if words.is_empty() {
         return (in_name, false);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { splitPath } from '../lib/format';
+  import { mark, splitPath } from '../lib/format';
   import { href, route } from '../lib/state.svelte';
 
   interface Props {
@@ -9,28 +9,44 @@
     location?: boolean;
     added?: boolean;
     deleted?: boolean;
+    /** Something about an old version, not about the current file. */
+    old?: boolean;
+    /** A search whose words are marked in the path. */
+    q?: string;
+    /** Text from the file. Every second part is marked. */
+    excerpt?: string[];
     detail: string;
     title?: string;
     /** Opens one particular change instead of the latest. */
     v?: string;
     from?: string;
   }
-  const { folder, path, location = true, added = false, deleted = false, detail, title, v = '', from = '' }: Props =
-    $props();
+  const {
+    folder, path, location = true, added = false, deleted = false, old = false, q = '', excerpt, detail, title, v = '', from = '',
+  }: Props = $props();
 
   const parts = $derived(splitPath(path));
-  const where = $derived([route.scope ? '' : folder, parts[0].slice(0, -1)].filter(Boolean).join(' / '));
+  const dir = $derived(parts[0].slice(0, -1));
+  const root = $derived(route.scope ? '' : folder);
   const open = $derived(route.folder === folder && route.path === path && (!v || (route.v === v && route.from === from)));
 </script>
+
+{#snippet marked(parts: string[])}
+  {#each parts as part, i (i)}{#if i % 2}<mark>{part}</mark>{:else}{part}{/if}{/each}
+{/snippet}
 
 <li>
   <a class="row" href={href({ folder, path, v, from })} aria-current={open ? 'true' : undefined}>
     <span class="main">
-      <span class={['name', { deleted }]}>{parts[1]}</span>
-      {#if location && where}<span class="where">{where}</span>{/if}
+      <span class={['name', { deleted }]}>{@render marked(mark(parts[1], q))}</span>
+      {#if location && (root || dir)}
+        <span class="where">{root}{root && dir ? ' / ' : ''}{@render marked(mark(dir, q))}</span>
+      {/if}
+      {#if excerpt}<span class="where excerpt">{@render marked(excerpt)}</span>{/if}
     </span>
     {#if added}<span class="badge added">added</span>{/if}
     {#if deleted}<span class="badge">deleted</span>{/if}
+    {#if old}<span class="badge old">old version</span>{/if}
     <span class="detail" {title}>{detail}</span>
   </a>
 </li>

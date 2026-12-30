@@ -109,6 +109,11 @@ impl Index {
         self.files.binary_search_by(|r| self.path_of(r).cmp(path)).ok()
     }
 
+    /// The number of files up to and including this path.
+    pub fn count_up_to(&self, path: &str) -> usize {
+        self.files.partition_point(|r| self.path_of(r) <= path)
+    }
+
     /// Lists one directory. `dir` has no trailing slash; the root is empty.
     pub fn list(&self, dir: &str) -> Listing<'_> {
         let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };

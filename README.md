@@ -5,16 +5,17 @@ It shows what changed and when, like a source control history.
 
 ![A file's versions on the left and the change between two of them on the right](.github/screenshot.png)
 
-> **Status:** early, but usable. Images and PDFs cannot be compared yet, only downloaded.
-
 Not affiliated with the Syncthing project.
 
 ## What it does
 
 - Finds the Syncthing folders under the directories you mount. A folder inside another Syncthing folder is not
   found by itself; list it in `SCAN_DIRS`.
-- Lists new, changed and deleted files, newest first.
-- Lets you browse and search all files, including deleted ones that have saved versions.
+- Lists new, changed and deleted files, newest first, grouped by day, week and month.
+- Lets you browse all files, including deleted ones that have saved versions, and search them by name.
+- Searches inside text files and all their saved versions instead, if you tick a box.
+- Leaves out the files Syncthing ignores, by the patterns in the folder's `.stignore`. That includes versions saved
+  before a file was ignored.
 - Shows a file's versions: when each was written, when it was replaced, and how its size changed.
 - Compares any two versions of a text file, unified or side by side, with the changed words marked.
 - Shows the text of a deleted file, and downloads any version.
@@ -23,7 +24,7 @@ There is no database, no login and nothing is ever written. To restore a file, u
 
 ## Run it
 
-Try it on sample data (needs a container tool with Compose, Node and Make), then open <http://localhost:8080>:
+Try it on sample data (needs a container tool with Compose, Node and Make), then open <http://localhost:18485>:
 
 ```sh
 make run
@@ -42,7 +43,21 @@ docker run -d --name syncthing-history \
   ghcr.io/romnovi/syncthing-history
 ```
 
-[compose.yaml](compose.yaml) does the same for Compose, but builds the image from source. It also adds a health check.
+[compose.yaml](compose.yaml) runs Syncthing and the viewer together. Both use the volume `syncthing-data`, which the
+viewer can only read. To use a directory instead, set `SYNCTHING_DATA` to its path. The viewer is built from source.
+
+```sh
+docker compose up -d --build
+```
+
+Open Syncthing at <http://localhost:18384>, add your device and a folder, and turn on **File Versioning** for that
+folder. Without it Syncthing keeps no old versions. The viewer is at <http://localhost:18485>.
+
+If the machine already runs Syncthing, start only the viewer:
+
+```sh
+SYNCTHING_DATA=/srv/syncthing docker compose up -d --build syncthing-history
+```
 
 Four things to get right:
 
@@ -63,7 +78,7 @@ Four things to get right:
 | `LISTEN` | `0.0.0.0:8080` | Address inside the container |
 | `SCAN_DEPTH` | `3` | How many levels below each directory to look for Syncthing folders |
 | `INDEX_TTL` | `60` | Seconds before opening the page triggers a new scan, at least 1 |
-| `MAX_DIFF_BYTES` | `2097152` | Largest file that is compared as text; bigger ones can be downloaded |
+| `MAX_DIFF_BYTES` | `2097152` | Largest file that is compared or searched as text; bigger ones can be downloaded |
 | `ALLOWED_HOSTS` | none | Host names the page may be opened with, comma separated. `*` allows any |
 
 Forms of a `SCAN_DIRS` entry:
