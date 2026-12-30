@@ -3,6 +3,9 @@
 A small, read-only web viewer for your Syncthing folders and the file versions Syncthing keeps in `.stversions`.
 It shows what changed and when, like a source control history.
 
+**[Try the demo](https://romnovi.github.io/syncthing-history/)** with sample data. It runs in your browser, without a
+server.
+
 ![A file's versions on the left and the change between two of them on the right](.github/screenshot.png)
 
 Not affiliated with the Syncthing project.
@@ -104,6 +107,7 @@ Notes=/data/notes|/versions/notes  versions kept in a separate directory
 backend/   Rust server: finds folders, indexes versions, serves the API and the UI
 ui/        Svelte app, embedded in the server binary
 tests/     sample data, browser tests, a check against real Syncthing
+demo/      records a real server's answers, which the demo plays back
 ```
 
 Run `make sample`, then `make dev-backend` and `make dev-ui` in two terminals. `make help` lists the rest.

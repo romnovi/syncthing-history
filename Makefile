@@ -1,4 +1,4 @@
-.PHONY: help sample dev-backend dev-ui client check test image run e2e contract clean
+.PHONY: help sample dev-backend dev-ui client check test image run e2e contract demo clean
 
 IMAGE ?= syncthing-history:latest
 # Any tool with Docker's command line, for example: make image CONTAINER_TOOL=podman
@@ -40,5 +40,9 @@ e2e: image ## Browser tests against the image
 contract: image ## Check against versions made by a real Syncthing
 	node tests/contract/run.mjs
 
+demo: image ## Build the demo, which needs no server, into demo/dist
+	cd ui && pnpm install && pnpm build --mode demo --outDir ../demo/dist --emptyOutDir
+	node demo/record.mjs demo/dist/demo.json
+
 clean: ## Remove build output
-	rm -rf backend/target ui/dist
+	rm -rf backend/target ui/dist demo/dist

@@ -11,6 +11,8 @@ const test = base.extend<{ page: Page }>({
   },
 });
 
+// Tests tagged @server change what the server answers, so they cannot run on the demo.
+
 const list = (page: Page) => page.getByRole('region', { name: 'Files' });
 const detail = (page: Page) => page.getByRole('main');
 const versions = (page: Page) => detail(page).getByRole('listitem');
@@ -97,7 +99,7 @@ test('the page starts with the files, and the history is grouped by time', async
   await expect(periods.last()).toHaveText(/^(last week|this month|[A-Z][a-z]+( \d{4})?)$/);
 });
 
-test('groups of the history open and close', async ({ page }) => {
+test('groups of the history open and close', { tag: '@server' }, async ({ page }) => {
   const now = Math.floor(Date.now() / 1000);
   const items = (from: number, to: number, time: number) =>
     Array.from({ length: to - from }, (_, i) => ({
@@ -261,7 +263,7 @@ test('a search inside files leaves out names', async ({ page }) => {
   expect(names).toEqual([]);
 });
 
-test('a slow search shows its progress and can be stopped', async ({ page }) => {
+test('a slow search shows its progress and can be stopped', { tag: '@server' }, async ({ page }) => {
   let portions = 0;
   await page.route('**/api/search/text?*', async (route) => {
     portions++;
@@ -339,7 +341,7 @@ test('files that are not text are explained', async ({ page }) => {
   await expect(changes(page).getByRole('link', { name: 'Download' })).toBeVisible();
 });
 
-test('switching files never mixes the two', async ({ page, isMobile }) => {
+test('switching files never mixes the two', { tag: '@server' }, async ({ page, isMobile }) => {
   test.skip(isMobile, 'a phone returns to the list in between');
   await open(page, 'Notes', 'Shopping.md');
   await expect(rows(page).first()).toBeVisible();
@@ -384,7 +386,7 @@ test('a change in a very long text stays visible', async ({ page }) => {
   await expect(changes(page).getByRole('button', { name: /unchanged lines/ })).toHaveCount(0);
 });
 
-test('a repeated problem is shown', async ({ page }) => {
+test('a repeated problem is shown', { tag: '@server' }, async ({ page }) => {
   const problem = 'Cannot read /nope: it does not exist';
   await page.route('**/api/folders', async (route) => {
     const response = await route.fetch();

@@ -65,3 +65,28 @@ jobs:
           pnpm test
       - name: Compare with real Syncthing
         run: node tests/contract/run.mjs
+      - name: Build and test the demo
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          make demo
+          pnpm --dir ui exec vite preview --outDir ../demo/dist --port 4173 --strictPort &
+          cd tests/e2e
+          BASE_URL=http://localhost:4173 pnpm test --grep-invert @server
+      - uses: actions/upload-pages-artifact@v5
+        if: matrix.runner == 'ubuntu-24.04' && github.ref == 'refs/heads/main'
+        with:
+          path: demo/dist
+
+  demo:
+    if: github.ref == 'refs/heads/main'
+    needs: [backend, ui, image]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
